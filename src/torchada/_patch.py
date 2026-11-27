@@ -30,6 +30,7 @@ import threading
 import time
 import typing
 import warnings
+import weakref
 from types import ModuleType, SimpleNamespace
 from typing import Any, Callable, List, Optional, Tuple
 
@@ -1072,8 +1073,7 @@ def _dump_cuda_graph_debug_dot(graph_obj: Any, dump_dir: str) -> None:
     debug_dump = getattr(graph_obj, "debug_dump", None)
     if debug_dump is None:
         warnings.warn(
-            "TORCHADA_CUDA_GRAPH_DEBUG_DUMP_PATH is set but "
-            "graph.debug_dump(path) is unavailable"
+            "TORCHADA_CUDA_GRAPH_DEBUG_DUMP_PATH is set but graph.debug_dump(path) is unavailable"
         )
         return
 
@@ -1410,6 +1410,95 @@ def _force_cuda_available_enabled() -> bool:
     return value.strip().lower() in _TRUTHY_ENV_VALUES
 
 
+def _bind_musa_module_sync(musa_module: Any, cuda_wrapper: "_CudaModuleWrapper") -> None:
+    """Keep ``cuda_wrapper`` synchronized when attributes change on ``torch.musa``."""
+    if not isinstance(musa_module, ModuleType):
+        return
+
+    wrappers = getattr(musa_module, "_torchada_cuda_wrappers", None)
+    if wrappers is None:
+        wrappers = weakref.WeakSet()
+        object.__setattr__(musa_module, "_torchada_cuda_wrappers", wrappers)
+    wrappers.add(cuda_wrapper)
+
+    base_cls = type(musa_module)
+    if getattr(base_cls, "_torchada_synced_musa_cls", False):
+        return
+
+    class _SyncedMusaModule(base_cls):
+        _torchada_synced_musa_cls = True
+
+        def __setattr__(self, name: str, value: Any) -> None:
+            super().__setattr__(name, value)
+            if name.startswith("_torchada_"):
+                return
+            for wrapper in tuple(getattr(self, "_torchada_cuda_wrappers", ())):
+                wrapper._on_musa_attr_set(name, value)
+
+        def __delattr__(self, name: str) -> None:
+            super().__delattr__(name)
+            if name.startswith("_torchada_"):
+                return
+            for wrapper in tuple(getattr(self, "_torchada_cuda_wrappers", ())):
+                wrapper._on_musa_attr_del(name)
+
+    musa_module.__class__ = _SyncedMusaModule
+
+
+def _migrate_pre_import_cuda_overrides(
+    original_cuda: Any, musa_module: Any, cuda_wrapper: "_CudaModuleWrapper"
+) -> None:
+    """Carry over external monkey-patches applied to ``torch.cuda`` before ``import torchada``.
+
+    Downstream frameworks (e.g. spawned worker processes in vLLM) can import
+    ``torch`` and wrap ``torch.cuda.set_stream`` before platform discovery
+    imports ``torchada``. Redirect ``original_cuda._set_stream_by_id`` so an
+    earlier captured ``torch.cuda.set_stream`` delegates to MUSA, and propagate
+    any external callable override onto both ``cuda_wrapper`` and ``musa_module``.
+    """
+    if hasattr(original_cuda, "_set_stream_by_id") and hasattr(musa_module, "_set_stream_by_id"):
+        setattr(original_cuda, "_set_stream_by_id", musa_module._set_stream_by_id)
+
+    if not isinstance(original_cuda, ModuleType) or getattr(
+        original_cuda, "_torchada_migrated_overrides", False
+    ):
+        return
+
+    cuda_file = getattr(original_cuda, "__file__", None)
+    cuda_dir = (os.path.dirname(os.path.abspath(cuda_file)) + os.sep) if cuda_file else None
+    has_torch_natives = cuda_dir is not None or any(
+        (getattr(v, "__module__", None) or "").startswith("torch.cuda")
+        for v in original_cuda.__dict__.values()
+    )
+    if not has_torch_natives:
+        return
+
+    for name, value in list(original_cuda.__dict__.items()):
+        if (
+            name.startswith("_")
+            or name in cuda_wrapper._INTERNAL_ATTRS
+            or name in cuda_wrapper._WRAPPER_ONLY_ATTRS
+            or name in cuda_wrapper._NO_REDIRECT
+            or isinstance(value, ModuleType)
+            or not callable(value)
+            or not hasattr(musa_module, name)
+            or value is getattr(musa_module, name)
+        ):
+            continue
+        code = getattr(value, "__code__", None)
+        if cuda_dir is not None and code is not None:
+            is_external = not os.path.abspath(code.co_filename).startswith(cuda_dir)
+        else:
+            mod = (
+                getattr(value, "__module__", None) or getattr(type(value), "__module__", None) or ""
+            )
+            is_external = not mod.startswith(("torch.cuda", "torch._C", "builtins"))
+        if is_external:
+            setattr(cuda_wrapper, name, value)
+
+    object.__setattr__(original_cuda, "_torchada_migrated_overrides", True)
+
+
 class _CudaModuleWrapper(ModuleType):
     """
     A wrapper module that redirects torch.cuda to torch.musa,
@@ -1419,10 +1508,21 @@ class _CudaModuleWrapper(ModuleType):
         torch.cuda.is_available()  # Returns False on MUSA (original behavior)
     While still using torch.cuda.* APIs that redirect to torch.musa.
 
-    Performance optimization: Resolved attributes are cached in __dict__ to avoid
-    repeated __getattr__ calls. This reduces overhead from ~800ns to ~50ns for
-    cached attributes.
+    Resolved attributes are cached in __dict__ (~50ns lookup), and attribute
+    writes/deletions synchronize bidirectionally between torch.cuda and
+    torch.musa (except non-redirected attributes such as is_available).
     """
+
+    _INTERNAL_ATTRS = frozenset(
+        {
+            "_original_cuda",
+            "_musa_module",
+            "_force_cuda_available",
+            "_cudart_wrapper",
+        }
+    )
+
+    _WRAPPER_ONLY_ATTRS = frozenset({"cudart"})
 
     # Attributes that should NOT be redirected to torch.musa
     _NO_REDIRECT = {"is_available"}
@@ -1441,6 +1541,10 @@ class _CudaModuleWrapper(ModuleType):
         "_device_count_nvml": "device_count",  # NVML is NVIDIA-specific
     }
 
+    _REVERSE_REMAP_ATTRS = {
+        "device_count": ("_device_count_nvml",),
+    }
+
     # Attributes that should NOT be cached (functions that may return different values)
     # Most functions are safe to cache since they're module-level functions
     _NO_CACHE = {
@@ -1453,6 +1557,210 @@ class _CudaModuleWrapper(ModuleType):
         self._musa_module = musa_module
         self._force_cuda_available = force_cuda_available
         self._cudart_wrapper = None
+        _bind_musa_module_sync(musa_module, self)
+        self._seed_initial_cache()
+        _migrate_pre_import_cuda_overrides(original_cuda, musa_module, self)
+
+    def _seed_initial_cache(self) -> None:
+        if isinstance(self._musa_module, ModuleType):
+            for name, value in list(self._musa_module.__dict__.items()):
+                if (
+                    name in self._INTERNAL_ATTRS
+                    or name in self._WRAPPER_ONLY_ATTRS
+                    or name in self._NO_REDIRECT
+                    or name in self._NO_CACHE
+                    or name.startswith("_torchada_")
+                    or (name.startswith("__") and name.endswith("__"))
+                ):
+                    continue
+                object.__setattr__(self, name, value)
+
+        for name in self._NO_REDIRECT:
+            if name in self._NO_CACHE:
+                continue
+            try:
+                if name == "is_available" and self._force_cuda_available:
+                    value = self._musa_module.is_available
+                else:
+                    value = getattr(self._original_cuda, name)
+            except AttributeError:
+                continue
+            object.__setattr__(self, name, value)
+
+        for name, dotted in self._SPECIAL_ATTRS.items():
+            if name in self._NO_CACHE:
+                continue
+            try:
+                obj = self._musa_module
+                for part in dotted.split("."):
+                    obj = getattr(obj, part)
+            except AttributeError:
+                continue
+            object.__setattr__(self, name, obj)
+
+        for name, target_name in self._REMAP_ATTRS.items():
+            if name in self._NO_CACHE:
+                continue
+            try:
+                value = getattr(self._musa_module, target_name)
+            except AttributeError:
+                continue
+            object.__setattr__(self, name, value)
+
+    def _set_musa_direct(self, name: str, value: Any) -> None:
+        if isinstance(self._musa_module, ModuleType):
+            object.__setattr__(self._musa_module, name, value)
+        else:
+            setattr(self._musa_module, name, value)
+
+    def _del_musa_direct(self, name: str) -> None:
+        if isinstance(self._musa_module, ModuleType):
+            object.__delattr__(self._musa_module, name)
+        else:
+            delattr(self._musa_module, name)
+
+    def _on_musa_attr_set(self, name: str, value: Any) -> None:
+        if (
+            name in self._INTERNAL_ATTRS
+            or name in self._WRAPPER_ONLY_ATTRS
+            or (name.startswith("__") and name.endswith("__"))
+        ):
+            return
+        if name in self._NO_REDIRECT:
+            if name == "is_available" and self._force_cuda_available and name not in self._NO_CACHE:
+                object.__setattr__(self, name, value)
+            return
+        if name not in self._NO_CACHE:
+            object.__setattr__(self, name, value)
+        if name in self._REVERSE_REMAP_ATTRS:
+            for cuda_alias in self._REVERSE_REMAP_ATTRS[name]:
+                if cuda_alias in self.__dict__:
+                    object.__setattr__(self, cuda_alias, value)
+
+    def _on_musa_attr_del(self, name: str) -> None:
+        if (
+            name in self._INTERNAL_ATTRS
+            or name in self._WRAPPER_ONLY_ATTRS
+            or (name.startswith("__") and name.endswith("__"))
+        ):
+            return
+        if name in self._NO_REDIRECT and not (
+            name == "is_available" and self._force_cuda_available
+        ):
+            return
+        if name in self.__dict__:
+            object.__delattr__(self, name)
+        if name in self._REVERSE_REMAP_ATTRS:
+            for cuda_alias in self._REVERSE_REMAP_ATTRS[name]:
+                if cuda_alias in self.__dict__:
+                    object.__delattr__(self, cuda_alias)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if (
+            name in self._INTERNAL_ATTRS
+            or name in self._WRAPPER_ONLY_ATTRS
+            or (name.startswith("__") and name.endswith("__"))
+        ):
+            object.__setattr__(self, name, value)
+            return
+
+        if name in self._NO_REDIRECT:
+            if name == "is_available" and self._force_cuda_available:
+                self._set_musa_direct(name, value)
+            else:
+                setattr(self._original_cuda, name, value)
+            if name not in self._NO_CACHE:
+                object.__setattr__(self, name, value)
+            return
+
+        if name in self._SPECIAL_ATTRS:
+            parts = self._SPECIAL_ATTRS[name].split(".")
+            parent = self._musa_module
+            for part in parts[:-1]:
+                parent = getattr(parent, part)
+            setattr(parent, parts[-1], value)
+            if hasattr(self._musa_module, "__dict__") and name in self._musa_module.__dict__:
+                self._set_musa_direct(name, value)
+            if name not in self._NO_CACHE:
+                object.__setattr__(self, name, value)
+            return
+
+        if name in self._REMAP_ATTRS:
+            if name not in self._NO_CACHE:
+                object.__setattr__(self, name, value)
+            return
+
+        self._set_musa_direct(name, value)
+        if name not in self._NO_CACHE:
+            object.__setattr__(self, name, value)
+        if name in self._REVERSE_REMAP_ATTRS:
+            for cuda_alias in self._REVERSE_REMAP_ATTRS[name]:
+                if cuda_alias in self.__dict__:
+                    object.__setattr__(self, cuda_alias, value)
+
+    def __delattr__(self, name: str) -> None:
+        if (
+            name in self._INTERNAL_ATTRS
+            or name in self._WRAPPER_ONLY_ATTRS
+            or (name.startswith("__") and name.endswith("__"))
+        ):
+            object.__delattr__(self, name)
+            return
+
+        if name in self._NO_REDIRECT:
+            had_local = name in self.__dict__
+            if had_local:
+                object.__delattr__(self, name)
+            target = (
+                self._musa_module
+                if (name == "is_available" and self._force_cuda_available)
+                else self._original_cuda
+            )
+            if hasattr(target, name):
+                if target is self._musa_module:
+                    self._del_musa_direct(name)
+                else:
+                    delattr(target, name)
+            elif not had_local:
+                raise AttributeError(name)
+            return
+
+        if name in self._SPECIAL_ATTRS:
+            had_any = False
+            if name in self.__dict__:
+                object.__delattr__(self, name)
+                had_any = True
+            parts = self._SPECIAL_ATTRS[name].split(".")
+            parent = self._musa_module
+            for part in parts[:-1]:
+                parent = getattr(parent, part)
+            if hasattr(parent, parts[-1]):
+                delattr(parent, parts[-1])
+                had_any = True
+            if hasattr(self._musa_module, "__dict__") and name in self._musa_module.__dict__:
+                self._del_musa_direct(name)
+                had_any = True
+            if not had_any:
+                raise AttributeError(name)
+            return
+
+        if name in self._REMAP_ATTRS:
+            if name in self.__dict__:
+                object.__delattr__(self, name)
+                return
+            raise AttributeError(name)
+
+        had_local = name in self.__dict__
+        if had_local:
+            object.__delattr__(self, name)
+        if hasattr(self._musa_module, name):
+            self._del_musa_direct(name)
+        elif not had_local:
+            raise AttributeError(name)
+        if name in self._REVERSE_REMAP_ATTRS:
+            for cuda_alias in self._REVERSE_REMAP_ATTRS[name]:
+                if cuda_alias in self.__dict__:
+                    object.__delattr__(self, cuda_alias)
 
     def cudart(self):
         """
@@ -2320,8 +2628,7 @@ def _patch_flash_attn():
                 )
                 if not isinstance(result, (tuple, list)) or len(result) < 2:
                     raise RuntimeError(
-                        "flash_attn_func(return_softmax_lse=True) must return "
-                        "(output, softmax_lse)"
+                        "flash_attn_func(return_softmax_lse=True) must return (output, softmax_lse)"
                     )
                 output, softmax_lse = result[:2]
                 # Inference-only Ring consumers use output and LSE; the public

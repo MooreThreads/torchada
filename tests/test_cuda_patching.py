@@ -857,15 +857,15 @@ class TestTorchCudaMemory:
             pytest.skip("C++ ops extension not loaded")
 
         musa_memory = torch.musa.memory
-        assert hasattr(
-            musa_memory, "_cuda_beginAllocateCurrentThreadToPool"
-        ), "_cuda_beginAllocateCurrentThreadToPool not found in torch.musa.memory"
-        assert hasattr(
-            musa_memory, "_cuda_endAllocateToPool"
-        ), "_cuda_endAllocateToPool not found in torch.musa.memory"
-        assert hasattr(
-            musa_memory, "_cuda_releasePool"
-        ), "_cuda_releasePool not found in torch.musa.memory"
+        assert hasattr(musa_memory, "_cuda_beginAllocateCurrentThreadToPool"), (
+            "_cuda_beginAllocateCurrentThreadToPool not found in torch.musa.memory"
+        )
+        assert hasattr(musa_memory, "_cuda_endAllocateToPool"), (
+            "_cuda_endAllocateToPool not found in torch.musa.memory"
+        )
+        assert hasattr(musa_memory, "_cuda_releasePool"), (
+            "_cuda_releasePool not found in torch.musa.memory"
+        )
 
     def test_memory_pool_functions_importable_from_cuda_memory(self):
         """Test that CUDA memory pool functions can be imported from torch.cuda.memory.
@@ -982,9 +982,9 @@ class TestTorchGenerator:
 
         # Test with a list (like sglang's generator_or_list_generators does)
         gens = [gen_cpu, gen_cuda]
-        assert all(
-            isinstance(g, torch.Generator) for g in gens
-        ), "List of generators isinstance check failed"
+        assert all(isinstance(g, torch.Generator) for g in gens), (
+            "List of generators isinstance check failed"
+        )
 
     def test_generator_isinstance_negative(self):
         """Test isinstance returns False for non-Generator objects."""
@@ -1643,9 +1643,9 @@ class TestIsCompiledAndBackends:
 
         # Save original state
         original = torch.backends.cuda.matmul.fp32_precision
-        assert (
-            original in valid_precisions
-        ), f"fp32_precision value '{original}' not in expected set {valid_precisions}"
+        assert original in valid_precisions, (
+            f"fp32_precision value '{original}' not in expected set {valid_precisions}"
+        )
 
         # Test setting values
         for test_value in test_values:
@@ -2422,9 +2422,9 @@ class TestCppExtensionPaths:
             pytest.skip("Only applicable on MUSA platform")
 
         # Verify the function is patched
-        assert (
-            torch.utils.cpp_extension.include_paths == torchada_cpp_ext.include_paths
-        ), "include_paths should be patched to torchada's version"
+        assert torch.utils.cpp_extension.include_paths == torchada_cpp_ext.include_paths, (
+            "include_paths should be patched to torchada's version"
+        )
 
     def test_library_paths_patched_in_torch_module(self):
         """Test that library_paths is properly patched in torch.utils.cpp_extension."""
@@ -2437,9 +2437,9 @@ class TestCppExtensionPaths:
             pytest.skip("Only applicable on MUSA platform")
 
         # Verify the function is patched
-        assert (
-            torch.utils.cpp_extension.library_paths == torchada_cpp_ext.library_paths
-        ), "library_paths should be patched to torchada's version"
+        assert torch.utils.cpp_extension.library_paths == torchada_cpp_ext.library_paths, (
+            "library_paths should be patched to torchada's version"
+        )
 
     def test_get_torch_include_paths_pattern(self):
         """Test the exact pattern reported by user that was failing."""
@@ -4389,9 +4389,9 @@ class TestStableCompatHeaders:
         ):
             p = os.path.join(d, name)
             assert os.path.isfile(p), f"{name} shim missing"
-            assert (
-                f'#include "../cuda_compat/{name}"' in open(p, encoding="utf-8").read()
-            ), f"{name} does not forward to cuda_compat"
+            assert f'#include "../cuda_compat/{name}"' in open(p, encoding="utf-8").read(), (
+                f"{name} does not forward to cuda_compat"
+            )
 
     def test_cuda_bf16_shim_aliases_nv_types(self):
         """cuda_bf16.h aliases __nv_bfloat16{,2} to the MUSA __mt_bfloat16{,2}."""
@@ -4627,3 +4627,270 @@ class TestCublasToMublasExports:
         shim = getattr(torch._C, "_cuda_clearCublasWorkspaces", None)
         if shim is not None:
             assert "torch_musa" not in getattr(shim, "__module__", "")
+
+
+class TestCudaModuleBidirectionalSync:
+    """Bidirectional attribute synchronization between torch.cuda and torch.musa."""
+
+    @staticmethod
+    def _make_fake_modules(*, force_cuda_available: bool = False):
+        from types import ModuleType, SimpleNamespace
+
+        from torchada._patch import _CudaModuleWrapper
+
+        orig_cuda = ModuleType("torch.cuda.orig")
+        orig_cuda.is_available = lambda: False
+        orig_cuda.cudart = lambda: "orig_cudart"
+
+        musa = ModuleType("torch_musa")
+        musa.is_available = lambda: True
+        musa.device_count = lambda: 2
+        musa.musart = lambda: SimpleNamespace(musaGetDeviceCount=lambda: 2)
+
+        def native_set_stream(stream):
+            musa._active_stream = stream
+
+        musa._active_stream = "default"
+        musa.set_stream = native_set_stream
+        musa.current_stream = lambda: musa._active_stream
+
+        class NativeStreamContext:
+            def __init__(self, stream):
+                self.stream = stream
+                self.prev = None
+
+            def __enter__(self):
+                self.prev = musa.current_stream()
+                musa.set_stream(self.stream)
+                return self
+
+            def __exit__(self, *args):
+                musa.set_stream(self.prev)
+
+        stream_mod = ModuleType("torch_musa.core.stream")
+        stream_mod.StreamContext = NativeStreamContext
+        core_mod = ModuleType("torch_musa.core")
+        core_mod.stream = stream_mod
+        core_mod._utils = SimpleNamespace(_get_musa_device_index=lambda d: 0)
+        musa.core = core_mod
+        musa.StreamContext = NativeStreamContext
+        musa.stream = lambda s: NativeStreamContext(s)
+
+        wrapper = _CudaModuleWrapper(orig_cuda, musa, force_cuda_available=force_cuda_available)
+        return orig_cuda, musa, wrapper
+
+    def test_cuda_setattr_syncs_to_musa_stream_context(self):
+        """Patching torch.cuda.set_stream intercepts native torch.musa.stream() contexts."""
+        _, musa, cuda = self._make_fake_modules()
+
+        prev_set_stream = cuda.set_stream
+        assert prev_set_stream is musa.set_stream
+
+        tracked = []
+
+        def patched_set_stream(stream):
+            tracked.append(stream)
+            prev_set_stream(stream)
+
+        cuda.set_stream = patched_set_stream
+        assert cuda.set_stream is patched_set_stream
+        assert musa.set_stream is patched_set_stream
+
+        with cuda.stream("side_stream"):
+            assert tracked[-1] == "side_stream"
+            assert musa.current_stream() == "side_stream"
+        assert tracked == ["side_stream", "default"]
+        assert musa.current_stream() == "default"
+
+    def test_musa_setattr_updates_cached_cuda_attr(self):
+        """Mutating torch.musa.<attr> updates an already-cached torch.cuda.<attr>."""
+        _, musa, cuda = self._make_fake_modules()
+
+        orig_fn = cuda.set_stream
+        assert "set_stream" in cuda.__dict__
+        assert cuda.set_stream is orig_fn
+
+        replacement = lambda s: None  # noqa: E731
+        musa.set_stream = replacement
+        assert cuda.set_stream is replacement
+
+        assert cuda._device_count_nvml() == 2
+        musa.device_count = lambda: 8
+        assert cuda.device_count() == 8
+        assert cuda._device_count_nvml() == 8
+
+    def test_no_redirect_is_available_remains_isolated(self):
+        """is_available stays isolated unless TORCHADA_FORCE_CUDA_AVAILABLE is active."""
+        orig_cuda, musa, cuda = self._make_fake_modules(force_cuda_available=False)
+        orig_musa_avail = musa.is_available
+
+        custom_cuda_avail = lambda: False  # noqa: E731
+        cuda.is_available = custom_cuda_avail
+        assert cuda.is_available is custom_cuda_avail
+        assert orig_cuda.is_available is custom_cuda_avail
+        assert musa.is_available is orig_musa_avail
+
+        custom_musa_avail = lambda: True  # noqa: E731
+        musa.is_available = custom_musa_avail
+        assert cuda.is_available is custom_cuda_avail
+
+        _, musa_forced, cuda_forced = self._make_fake_modules(force_cuda_available=True)
+        forced_fn = lambda: True  # noqa: E731
+        cuda_forced.is_available = forced_fn
+        assert musa_forced.is_available is forced_fn
+
+    def test_cold_and_warm_mock_patch_roundtrip(self):
+        """unittest.mock.patch.object restores cleanly even before first cuda.<attr> read."""
+        from unittest.mock import patch
+
+        _, musa, cuda = self._make_fake_modules()
+        orig_set_stream = musa.set_stream
+        orig_ctx = musa.core.stream.StreamContext
+
+        # Cold patch.object (before any cuda.set_stream or cuda.StreamContext read).
+        with patch.object(cuda, "set_stream", lambda s: None) as cuda_mock:
+            assert cuda.set_stream is cuda_mock
+            assert musa.set_stream is cuda_mock
+        assert cuda.set_stream is orig_set_stream
+        assert musa.set_stream is orig_set_stream
+
+        class ReplacementCtx:
+            pass
+
+        with patch.object(cuda, "StreamContext", ReplacementCtx):
+            assert cuda.StreamContext is ReplacementCtx
+            assert musa.core.stream.StreamContext is ReplacementCtx
+            assert musa.StreamContext is ReplacementCtx
+        assert cuda.StreamContext is orig_ctx
+        assert musa.core.stream.StreamContext is orig_ctx
+        assert musa.StreamContext is orig_ctx
+
+        with patch.object(musa, "set_stream", lambda s: None) as musa_mock:
+            assert cuda.set_stream is musa_mock
+        assert cuda.set_stream is orig_set_stream
+
+        with patch.object(cuda, "cudart", lambda: "mock_cudart"):
+            assert cuda.cudart() == "mock_cudart"
+            assert not hasattr(musa, "cudart")
+        assert callable(cuda.cudart)
+
+        with patch.object(cuda, "ephemeral_helper", 123, create=True):
+            assert cuda.ephemeral_helper == 123
+            assert musa.ephemeral_helper == 123
+        assert not hasattr(cuda, "ephemeral_helper")
+        assert not hasattr(musa, "ephemeral_helper")
+
+    def test_pre_import_set_stream_override_migrates_and_redirects_by_id(self):
+        """A torch.cuda.set_stream wrapper installed before torchada import stays active."""
+        from types import ModuleType, SimpleNamespace
+
+        from torchada._patch import _CudaModuleWrapper
+
+        orig_cuda = ModuleType("torch.cuda")
+
+        def orig_by_id(stream_id, device_index, device_type):
+            raise AssertionError("unpatched CUDA _set_stream_by_id should not be called")
+
+        def orig_set_stream(stream):
+            if stream is None:
+                return
+            orig_cuda._set_stream_by_id(
+                stream_id=stream.stream_id,
+                device_index=stream.device_index,
+                device_type=stream.device_type,
+            )
+
+        orig_by_id.__module__ = "torch.cuda"
+        orig_set_stream.__module__ = "torch.cuda"
+        orig_cuda._set_stream_by_id = orig_by_id
+        orig_cuda.set_stream = orig_set_stream
+        orig_cuda.is_available = lambda: False
+        orig_cuda.is_available.__module__ = "torch.cuda"
+
+        # Simulate downstream (e.g. vllm.utils.torch_utils) patching torch.cuda.set_stream
+        # BEFORE torchada is imported.
+        prev_set_stream = orig_cuda.set_stream
+        tls_seen = []
+
+        def downstream_patched_set_stream(stream):
+            tls_seen.append(stream)
+            prev_set_stream(stream)
+
+        orig_cuda.set_stream = downstream_patched_set_stream
+
+        musa = ModuleType("torch_musa")
+        musa_by_id_calls = []
+        musa._set_stream_by_id = lambda stream_id, device_index, device_type: (
+            musa_by_id_calls.append((stream_id, device_index, device_type))
+        )
+        musa.set_stream = lambda s: musa._set_stream_by_id(
+            s.stream_id, s.device_index, s.device_type
+        )
+        musa.core = SimpleNamespace(
+            stream=SimpleNamespace(StreamContext=object),
+            _utils=SimpleNamespace(_get_musa_device_index=lambda d: 0),
+        )
+
+        cuda_wrapper = _CudaModuleWrapper(orig_cuda, musa)
+        assert cuda_wrapper.set_stream is downstream_patched_set_stream
+        assert musa.set_stream is downstream_patched_set_stream
+
+        fake_stream = SimpleNamespace(stream_id=42, device_index=0, device_type=1)
+        cuda_wrapper.set_stream(fake_stream)
+        assert tls_seen == [fake_stream]
+        assert musa_by_id_calls == [(42, 0, 1)]
+
+    @pytest.mark.musa
+    def test_pre_import_set_stream_wrapper_in_fresh_subprocess(self):
+        """Fresh interpreter wrapping torch.cuda.set_stream before import torchada works on MUSA."""
+        import subprocess
+        import sys
+
+        code = (
+            "import threading, torch\n"
+            "prev_set_stream = torch.cuda.set_stream\n"
+            "tls = threading.local()\n"
+            "def patched(s):\n"
+            "    tls.value = s\n"
+            "    prev_set_stream(s)\n"
+            "torch.cuda.set_stream = patched\n"
+            "import torchada\n"
+            "assert torch.cuda.set_stream is patched\n"
+            "assert torch.musa.set_stream is patched\n"
+            "if torch.musa.device_count() > 0:\n"
+            "    s = torch.cuda.Stream()\n"
+            "    torch.cuda.set_stream(s)\n"
+            "    assert tls.value == s\n"
+            "    s2 = torch.cuda.Stream()\n"
+            "    with torch.cuda.stream(s2):\n"
+            "        assert tls.value == s2\n"
+            "    assert tls.value == s\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, timeout=60
+        )
+        assert proc.returncode == 0, proc.stderr
+
+    @pytest.mark.musa
+    def test_live_musa_platform_bidirectional_stream_patch(self):
+        """Exercise the real torch.cuda / torch.musa modules when running on MUSA."""
+        from unittest.mock import patch
+
+        import torch
+
+        orig = torch.cuda.set_stream
+        assert orig is torch.musa.set_stream
+        seen = []
+
+        def tracker(stream):
+            seen.append(stream)
+            return orig(stream)
+
+        with patch.object(torch.cuda, "set_stream", tracker):
+            assert torch.musa.set_stream is tracker
+            if torch.musa.device_count() > 0:
+                side = torch.cuda.Stream()
+                with torch.cuda.stream(side):
+                    assert seen and seen[-1] == side
+        assert torch.cuda.set_stream is orig
+        assert torch.musa.set_stream is orig
