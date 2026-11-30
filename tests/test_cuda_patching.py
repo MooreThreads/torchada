@@ -789,11 +789,13 @@ class TestStreamAndEvent:
         ("musa_version", "should_arm"),
         [
             ("2.5.0", True),
+            ("2.9.1+musa4.3.0", True),
             ("2.11.0.post2+musa5.1.0", True),
             ("2.13.0", True),
             ("2.13.0.post1+musa5.2.0", True),
-            (None, True),
-            ("unparsable-dev", True),
+            (None, False),
+            ("", False),
+            ("unparsable-dev", False),
             ("2.13.0.post2", False),
             ("2.13.0.post2+musa5.2.0", False),
             ("2.13.1", False),
@@ -803,7 +805,7 @@ class TestStreamAndEvent:
     def test_install_gil_free_musa_synchronize_version_gate_and_errors(
         self, musa_version, should_arm
     ):
-        """Verify version upper-bound gating, error delegation, and idempotence."""
+        """Verify strict pre-2.13.0.post2 gating, profiler bypass, and error delegation."""
         from types import SimpleNamespace
 
         from torchada._patch import _install_gil_free_musa_synchronize
@@ -811,6 +813,7 @@ class TestStreamAndEvent:
         fallback_calls = []
         sync_calls = []
         next_rc = [0]
+        profiling = [False]
 
         def orig_sync():
             fallback_calls.append(next_rc[0])
@@ -819,7 +822,10 @@ class TestStreamAndEvent:
 
         musac = SimpleNamespace(_musa_synchronize=orig_sync)
         armed = _install_gil_free_musa_synchronize(
-            musac, musa_version, lambda: (sync_calls.append(1) or next_rc[0])
+            musac,
+            musa_version,
+            lambda: (sync_calls.append(1) or next_rc[0]),
+            profiler_enabled_fn=lambda: profiling[0],
         )
         assert armed is should_arm
 
@@ -836,15 +842,22 @@ class TestStreamAndEvent:
         assert len(sync_calls) == 1
         assert fallback_calls == []
 
+        # Active profiler delegates directly to native C++ sync to preserve GPUTrace.
+        profiling[0] = True
+        assert musac._musa_synchronize() is None
+        assert len(sync_calls) == 1
+        assert fallback_calls == [0]
+        profiling[0] = False
+
         next_rc[0] = 77
         with pytest.raises(RuntimeError, match="C10_MUSA_CHECK device error"):
             musac._musa_synchronize()
-        assert fallback_calls == [77]
+        assert fallback_calls == [0, 77]
 
         next_rc[0] = 99
         with pytest.raises(RuntimeError, match="musaDeviceSynchronize failed with error 99"):
             musac._musa_synchronize()
-        assert fallback_calls == [77, 99]
+        assert fallback_calls == [0, 77, 99]
 
     def test_musa_synchronize_releases_gil_via_cdll(self):
         """A CDLL-backed musaDeviceSynchronize wrapper must release the Python GIL."""
@@ -867,7 +880,10 @@ class TestStreamAndEvent:
 
         musac = SimpleNamespace(_musa_synchronize=lambda: None)
         assert _install_gil_free_musa_synchronize(
-            musac, "2.13.0.post1+musa5.2.0", lambda: usleep(60_000)
+            musac,
+            "2.13.0.post1+musa5.2.0",
+            lambda: usleep(60_000),
+            profiler_enabled_fn=lambda: False,
         )
         entered = threading.Event()
         finished = threading.Event()
@@ -890,14 +906,34 @@ class TestStreamAndEvent:
     @pytest.mark.musa
     @pytest.mark.gpu
     def test_musa_event_cuda_event_and_gil_free_device_synchronize(self):
-        """Verify Event.cuda_event and GIL-free torch.{musa,cuda,accelerator}.synchronize."""
+        """Verify Event.cuda_event, single-libmusart binding, and GIL-free device sync."""
         import threading
         import time
+        from pathlib import Path
 
         import torch
         import torch_musa
 
+        from torchada._patch import _load_musart_device_sync
         from torchada._version import version_of
+
+        def mapped_musart_paths():
+            maps = Path("/proc/self/maps")
+            if not maps.exists():
+                return set()
+            return {
+                line.split()[-1]
+                for line in maps.read_text().splitlines()
+                if "libmusart" in line and "/" in line
+            }
+
+        before_maps = mapped_musart_paths()
+        sync_fn = _load_musart_device_sync()
+        after_maps = mapped_musart_paths()
+        assert sync_fn is not None
+        assert sync_fn() == 0
+        if before_maps:
+            assert after_maps == before_maps
 
         stream = torch.cuda.Stream()
         event = torch.cuda.Event()
@@ -908,13 +944,15 @@ class TestStreamAndEvent:
         assert event.cuda_event == event.musa_event != 0
         event.synchronize()
 
-        if version_of(getattr(torch_musa, "__version__", None)) < "2.13.0.post2":
-            assert getattr(torch_musa._MUSAC._musa_synchronize, "_torchada_gil_free", False) is True
+        parsed_ver = version_of(getattr(torch_musa, "__version__", None))
+        musac_sync = torch_musa._MUSAC._musa_synchronize
+        if parsed_ver.is_known and parsed_ver < "2.13.0.post2":
+            assert getattr(musac_sync, "_torchada_gil_free", False) is True
         else:
-            assert not hasattr(torch_musa._MUSAC._musa_synchronize, "_torchada_gil_free")
+            assert not hasattr(musac_sync, "_torchada_gil_free")
 
-        a = torch.randn((4096, 4096), device="musa", dtype=torch.float16)
-        b = torch.randn((4096, 4096), device="musa", dtype=torch.float16)
+        a = torch.randn((2048, 2048), device="musa", dtype=torch.float16)
+        b = torch.randn((2048, 2048), device="musa", dtype=torch.float16)
         torch.musa.synchronize()
 
         for sync_api in (
@@ -936,7 +974,7 @@ class TestStreamAndEvent:
 
             with torch.cuda.stream(stream):
                 out = a
-                for _ in range(80):
+                for _ in range(96):
                     out = torch.mm(out, b)
 
             barrier.wait(timeout=5.0)
@@ -946,7 +984,7 @@ class TestStreamAndEvent:
                 time.sleep(0.0002)
 
             waiter_thread.join(timeout=10.0)
-            assert out.shape == (4096, 4096)
+            assert out.shape == (2048, 2048)
             assert ticks_while_waiting >= 5
 
 

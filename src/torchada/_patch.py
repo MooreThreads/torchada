@@ -2184,31 +2184,38 @@ def _patch_event_cuda_event():
 
 
 def _load_musart_device_sync():
-    """Load ``musaDeviceSynchronize`` via ``ctypes.CDLL`` so device sync releases the GIL."""
+    """Bind ``musaDeviceSynchronize`` from the loaded MUSA runtime via ``ctypes.CDLL``."""
     import ctypes
 
     cdll_cls = _original_ctypes_CDLL or ctypes.CDLL
-    for soname in (
-        "libmusart.so",
+    sonames = (
         "libmusart.so.2",
+        "libmusart.so",
         "libmusart.so.1",
         "/usr/local/musa/lib/libmusart.so",
         "/usr/local/musa/lib64/libmusart.so",
-    ):
-        try:
-            lib = cdll_cls(soname)
-            fn = lib.musaDeviceSynchronize
-            fn.argtypes = []
-            fn.restype = ctypes.c_int
-            return fn
-        except (OSError, AttributeError):
-            continue
+    )
+    rtld_noload = getattr(os, "RTLD_NOLOAD", 0)
+    modes = (os.RTLD_NOW | rtld_noload, os.RTLD_NOW) if rtld_noload else (os.RTLD_NOW,)
+    for mode in modes:
+        for soname in sonames:
+            try:
+                lib = cdll_cls(soname, mode=mode)
+                fn = lib.musaDeviceSynchronize
+                fn.argtypes = []
+                fn.restype = ctypes.c_int
+                return fn
+            except (OSError, AttributeError, TypeError):
+                continue
     return None
 
 
-def _install_gil_free_musa_synchronize(musac_module, musa_version, sync_fn):
-    """Wrap ``musac_module._musa_synchronize`` to release the GIL prior to 2.13.0.post2."""
-    if version_of(musa_version) >= "2.13.0.post2":
+def _install_gil_free_musa_synchronize(
+    musac_module, musa_version, sync_fn, *, profiler_enabled_fn=None
+):
+    """Wrap ``musac_module._musa_synchronize`` on known ``torch_musa < 2.13.0.post2``."""
+    parsed_version = version_of(musa_version)
+    if not parsed_version.is_known or parsed_version >= "2.13.0.post2":
         return False
     original_sync = getattr(musac_module, "_musa_synchronize", None)
     if (
@@ -2217,9 +2224,13 @@ def _install_gil_free_musa_synchronize(musac_module, musa_version, sync_fn):
         or getattr(original_sync, "_torchada_gil_free", False) is True
     ):
         return False
+    if profiler_enabled_fn is None:
+        profiler_enabled_fn = getattr(getattr(torch, "autograd", None), "_profiler_enabled", None)
 
     def _musa_synchronize():
         """Synchronize the active MUSA device while releasing the Python GIL."""
+        if profiler_enabled_fn is not None and profiler_enabled_fn():
+            return original_sync()
         rc = sync_fn()
         if rc != 0:
             original_sync()
@@ -2234,14 +2245,14 @@ def _install_gil_free_musa_synchronize(musac_module, musa_version, sync_fn):
 @patch_function
 @requires_import("torch_musa")
 def _patch_musa_synchronize_gil():
-    """Release the GIL during ``_musa_synchronize`` on ``torch_musa < 2.13.0.post2``.
+    """Release the GIL during ``_musa_synchronize`` on known ``torch_musa < 2.13.0.post2``.
 
     ``torch.musa.synchronize()``, ``torch.cuda.synchronize()``, and
     ``torch.accelerator.synchronize()`` all converge on
-    ``torch_musa._MUSAC._musa_synchronize()`` after device selection. Prior to
-    ``torch_musa 2.13.0.post2``, ``PyMusaSynchronize`` blocks without
-    ``py::gil_scoped_release``, stalling concurrent Python threads for the full
-    GPU drain duration.
+    ``torch_musa._MUSAC._musa_synchronize()`` after device selection. Releases
+    prior to ``torch_musa 2.13.0.post2`` block in ``PyMusaSynchronize`` without
+    ``py::gil_scoped_release``; ``2.13.0.post2`` and later release the GIL in
+    C++, so this shim stays disarmed on ``>= 2.13.0.post2`` and unknown builds.
     """
     import torch_musa
 
@@ -2251,7 +2262,8 @@ def _patch_musa_synchronize_gil():
     musa_version = getattr(torch_musa, "__version__", None) or getattr(
         getattr(torch, "musa", None), "__version__", None
     )
-    if version_of(musa_version) >= "2.13.0.post2":
+    parsed_version = version_of(musa_version)
+    if not parsed_version.is_known or parsed_version >= "2.13.0.post2":
         return
     _install_gil_free_musa_synchronize(musac_module, musa_version, _load_musart_device_sync())
 
