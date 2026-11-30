@@ -2162,6 +2162,100 @@ def _patch_stream_cuda_stream():
         MUSAStream.cuda_stream = cuda_stream
 
 
+def _install_event_cuda_event(event_cls):
+    """Add ``cuda_event`` read-only property alias returning ``musa_event``."""
+    if not hasattr(event_cls, "cuda_event"):
+
+        @property
+        def cuda_event(self):
+            """Return the underlying event pointer (same as musa_event)."""
+            return self.musa_event
+
+        event_cls.cuda_event = cuda_event
+
+
+@patch_function
+@requires_import("torch_musa.core.stream")
+def _patch_event_cuda_event():
+    """Patch MUSA Event class to add ``cuda_event`` property (matching ``Stream.cuda_stream``)."""
+    from torch_musa.core.stream import Event as MUSAEvent
+
+    _install_event_cuda_event(MUSAEvent)
+
+
+def _load_musart_device_sync():
+    """Load ``musaDeviceSynchronize`` via ``ctypes.CDLL`` so device sync releases the GIL."""
+    import ctypes
+
+    cdll_cls = _original_ctypes_CDLL or ctypes.CDLL
+    for soname in (
+        "libmusart.so",
+        "libmusart.so.2",
+        "libmusart.so.1",
+        "/usr/local/musa/lib/libmusart.so",
+        "/usr/local/musa/lib64/libmusart.so",
+    ):
+        try:
+            lib = cdll_cls(soname)
+            fn = lib.musaDeviceSynchronize
+            fn.argtypes = []
+            fn.restype = ctypes.c_int
+            return fn
+        except (OSError, AttributeError):
+            continue
+    return None
+
+
+def _install_gil_free_musa_synchronize(musac_module, musa_version, sync_fn):
+    """Wrap ``musac_module._musa_synchronize`` to release the GIL prior to 2.13.0.post2."""
+    if version_of(musa_version) >= "2.13.0.post2":
+        return False
+    original_sync = getattr(musac_module, "_musa_synchronize", None)
+    if (
+        original_sync is None
+        or sync_fn is None
+        or getattr(original_sync, "_torchada_gil_free", False) is True
+    ):
+        return False
+
+    def _musa_synchronize():
+        """Synchronize the active MUSA device while releasing the Python GIL."""
+        rc = sync_fn()
+        if rc != 0:
+            original_sync()
+            raise RuntimeError(f"musaDeviceSynchronize failed with error {rc}")
+
+    _musa_synchronize._torchada_gil_free = True
+    _musa_synchronize.__wrapped__ = original_sync
+    musac_module._musa_synchronize = _musa_synchronize
+    return True
+
+
+@patch_function
+@requires_import("torch_musa")
+def _patch_musa_synchronize_gil():
+    """Release the GIL during ``_musa_synchronize`` on ``torch_musa < 2.13.0.post2``.
+
+    ``torch.musa.synchronize()``, ``torch.cuda.synchronize()``, and
+    ``torch.accelerator.synchronize()`` all converge on
+    ``torch_musa._MUSAC._musa_synchronize()`` after device selection. Prior to
+    ``torch_musa 2.13.0.post2``, ``PyMusaSynchronize`` blocks without
+    ``py::gil_scoped_release``, stalling concurrent Python threads for the full
+    GPU drain duration.
+    """
+    import torch_musa
+
+    musac_module = getattr(torch_musa, "_MUSAC", None)
+    if musac_module is None:
+        return
+    musa_version = getattr(torch_musa, "__version__", None) or getattr(
+        getattr(torch, "musa", None), "__version__", None
+    )
+    if version_of(musa_version) >= "2.13.0.post2":
+        return
+    _install_gil_free_musa_synchronize(musac_module, musa_version, _load_musart_device_sync())
+
+
 @patch_function
 @requires_import("torch_musa")
 def _patch_autocast():
@@ -3159,6 +3253,8 @@ def apply_patches():
     - torch.cuda.* API -> torch.musa.*
     - torch.cuda.nvtx -> no-op stub
     - torch.cuda.Stream.cuda_stream -> musa_stream
+    - torch.cuda.Event.cuda_event -> musa_event
+    - GIL-releasing _musa_synchronize() on torch_musa < 2.13.0.post2
     - torch.Tensor.cuda() -> torch.Tensor.to("musa")
     - torch.Tensor.is_cuda -> True for MUSA tensors
     - torch.nn.Module.cuda() -> torch.nn.Module.to("musa")
