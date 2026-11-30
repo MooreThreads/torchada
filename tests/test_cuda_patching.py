@@ -857,15 +857,15 @@ class TestTorchCudaMemory:
             pytest.skip("C++ ops extension not loaded")
 
         musa_memory = torch.musa.memory
-        assert hasattr(musa_memory, "_cuda_beginAllocateCurrentThreadToPool"), (
-            "_cuda_beginAllocateCurrentThreadToPool not found in torch.musa.memory"
-        )
-        assert hasattr(musa_memory, "_cuda_endAllocateToPool"), (
-            "_cuda_endAllocateToPool not found in torch.musa.memory"
-        )
-        assert hasattr(musa_memory, "_cuda_releasePool"), (
-            "_cuda_releasePool not found in torch.musa.memory"
-        )
+        assert hasattr(
+            musa_memory, "_cuda_beginAllocateCurrentThreadToPool"
+        ), "_cuda_beginAllocateCurrentThreadToPool not found in torch.musa.memory"
+        assert hasattr(
+            musa_memory, "_cuda_endAllocateToPool"
+        ), "_cuda_endAllocateToPool not found in torch.musa.memory"
+        assert hasattr(
+            musa_memory, "_cuda_releasePool"
+        ), "_cuda_releasePool not found in torch.musa.memory"
 
     def test_memory_pool_functions_importable_from_cuda_memory(self):
         """Test that CUDA memory pool functions can be imported from torch.cuda.memory.
@@ -982,9 +982,9 @@ class TestTorchGenerator:
 
         # Test with a list (like sglang's generator_or_list_generators does)
         gens = [gen_cpu, gen_cuda]
-        assert all(isinstance(g, torch.Generator) for g in gens), (
-            "List of generators isinstance check failed"
-        )
+        assert all(
+            isinstance(g, torch.Generator) for g in gens
+        ), "List of generators isinstance check failed"
 
     def test_generator_isinstance_negative(self):
         """Test isinstance returns False for non-Generator objects."""
@@ -1643,9 +1643,9 @@ class TestIsCompiledAndBackends:
 
         # Save original state
         original = torch.backends.cuda.matmul.fp32_precision
-        assert original in valid_precisions, (
-            f"fp32_precision value '{original}' not in expected set {valid_precisions}"
-        )
+        assert (
+            original in valid_precisions
+        ), f"fp32_precision value '{original}' not in expected set {valid_precisions}"
 
         # Test setting values
         for test_value in test_values:
@@ -2422,9 +2422,9 @@ class TestCppExtensionPaths:
             pytest.skip("Only applicable on MUSA platform")
 
         # Verify the function is patched
-        assert torch.utils.cpp_extension.include_paths == torchada_cpp_ext.include_paths, (
-            "include_paths should be patched to torchada's version"
-        )
+        assert (
+            torch.utils.cpp_extension.include_paths == torchada_cpp_ext.include_paths
+        ), "include_paths should be patched to torchada's version"
 
     def test_library_paths_patched_in_torch_module(self):
         """Test that library_paths is properly patched in torch.utils.cpp_extension."""
@@ -2437,9 +2437,9 @@ class TestCppExtensionPaths:
             pytest.skip("Only applicable on MUSA platform")
 
         # Verify the function is patched
-        assert torch.utils.cpp_extension.library_paths == torchada_cpp_ext.library_paths, (
-            "library_paths should be patched to torchada's version"
-        )
+        assert (
+            torch.utils.cpp_extension.library_paths == torchada_cpp_ext.library_paths
+        ), "library_paths should be patched to torchada's version"
 
     def test_get_torch_include_paths_pattern(self):
         """Test the exact pattern reported by user that was failing."""
@@ -4389,9 +4389,9 @@ class TestStableCompatHeaders:
         ):
             p = os.path.join(d, name)
             assert os.path.isfile(p), f"{name} shim missing"
-            assert f'#include "../cuda_compat/{name}"' in open(p, encoding="utf-8").read(), (
-                f"{name} does not forward to cuda_compat"
-            )
+            assert (
+                f'#include "../cuda_compat/{name}"' in open(p, encoding="utf-8").read()
+            ), f"{name} does not forward to cuda_compat"
 
     def test_cuda_bf16_shim_aliases_nv_types(self):
         """cuda_bf16.h aliases __nv_bfloat16{,2} to the MUSA __mt_bfloat16{,2}."""
@@ -4780,13 +4780,30 @@ class TestCudaModuleBidirectionalSync:
         assert not hasattr(cuda, "ephemeral_helper")
         assert not hasattr(musa, "ephemeral_helper")
 
-    def test_pre_import_set_stream_override_migrates_and_redirects_by_id(self):
-        """A torch.cuda.set_stream wrapper installed before torchada import stays active."""
+        # Submodule updates to _SPECIAL_ATTRS stay live, and del on a musa-owned
+        # attribute removes only the wrapper cache entry without deleting musa's copy.
+        class SubmoduleCtx:
+            pass
+
+        musa.core.stream.StreamContext = SubmoduleCtx
+        assert cuda.StreamContext is SubmoduleCtx
+        musa.core.stream.StreamContext = orig_ctx
+        assert cuda.StreamContext is orig_ctx
+
+        orig_dev_count = musa.device_count
+        del cuda.device_count
+        assert musa.device_count is orig_dev_count
+        assert cuda.device_count() == 2
+
+    def test_pre_import_set_stream_override_migrates_and_skips_torch_decorators(self):
+        """Pre-import set_stream wrapper migrates while decorated torch.cuda helpers stay skipped."""
+        import contextlib
         from types import ModuleType, SimpleNamespace
 
         from torchada._patch import _CudaModuleWrapper
 
         orig_cuda = ModuleType("torch.cuda")
+        orig_cuda.__file__ = "/fake/site-packages/torch/cuda/__init__.py"
 
         def orig_by_id(stream_id, device_index, device_type):
             raise AssertionError("unpatched CUDA _set_stream_by_id should not be called")
@@ -4800,10 +4817,17 @@ class TestCudaModuleBidirectionalSync:
                 device_type=stream.device_type,
             )
 
+        @contextlib.contextmanager
+        def cuda_use_mem_pool(pool):
+            raise AssertionError("CUDA use_mem_pool should not overwrite torch.musa.use_mem_pool")
+            yield
+
         orig_by_id.__module__ = "torch.cuda"
         orig_set_stream.__module__ = "torch.cuda"
+        cuda_use_mem_pool.__module__ = "torch.cuda.memory"
         orig_cuda._set_stream_by_id = orig_by_id
         orig_cuda.set_stream = orig_set_stream
+        orig_cuda.use_mem_pool = cuda_use_mem_pool
         orig_cuda.is_available = lambda: False
         orig_cuda.is_available.__module__ = "torch.cuda"
 
@@ -4826,6 +4850,8 @@ class TestCudaModuleBidirectionalSync:
         musa.set_stream = lambda s: musa._set_stream_by_id(
             s.stream_id, s.device_index, s.device_type
         )
+        musa_use_mem_pool = lambda pool: ("musa_pool", pool)  # noqa: E731
+        musa.use_mem_pool = musa_use_mem_pool
         musa.core = SimpleNamespace(
             stream=SimpleNamespace(StreamContext=object),
             _utils=SimpleNamespace(_get_musa_device_index=lambda d: 0),
@@ -4834,6 +4860,8 @@ class TestCudaModuleBidirectionalSync:
         cuda_wrapper = _CudaModuleWrapper(orig_cuda, musa)
         assert cuda_wrapper.set_stream is downstream_patched_set_stream
         assert musa.set_stream is downstream_patched_set_stream
+        assert musa.use_mem_pool is musa_use_mem_pool
+        assert cuda_wrapper.use_mem_pool is musa_use_mem_pool
 
         fake_stream = SimpleNamespace(stream_id=42, device_index=0, device_type=1)
         cuda_wrapper.set_stream(fake_stream)
@@ -4877,6 +4905,11 @@ class TestCudaModuleBidirectionalSync:
         from unittest.mock import patch
 
         import torch
+        import torch_musa
+
+        assert torch.musa.use_mem_pool is torch_musa.core.memory.use_mem_pool
+        assert torch.musa.memory_cached is torch_musa.core.memory.memory_cached
+        assert torch.musa.max_memory_cached is torch_musa.core.memory.max_memory_cached
 
         orig = torch.cuda.set_stream
         assert orig is torch.musa.set_stream

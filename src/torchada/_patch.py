@@ -32,7 +32,7 @@ import typing
 import warnings
 import weakref
 from types import ModuleType, SimpleNamespace
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 import torch
 
@@ -1483,6 +1483,7 @@ def _migrate_pre_import_cuda_overrides(
             or not callable(value)
             or not hasattr(musa_module, name)
             or value is getattr(musa_module, name)
+            or (getattr(value, "__module__", None) or "").startswith("torch")
         ):
             continue
         code = getattr(value, "__code__", None)
@@ -1519,6 +1520,8 @@ class _CudaModuleWrapper(ModuleType):
             "_musa_module",
             "_force_cuda_available",
             "_cudart_wrapper",
+            "_cuda_created_attrs",
+            "_cuda_shadowed_originals",
         }
     )
 
@@ -1545,11 +1548,8 @@ class _CudaModuleWrapper(ModuleType):
         "device_count": ("_device_count_nvml",),
     }
 
-    # Attributes that should NOT be cached (functions that may return different values)
-    # Most functions are safe to cache since they're module-level functions
-    _NO_CACHE = {
-        # These are typically not called in hot paths anyway
-    }
+    # Resolve nested submodule aliases on read so submodule mutations stay live.
+    _NO_CACHE = frozenset(_SPECIAL_ATTRS)
 
     def __init__(self, original_cuda, musa_module, force_cuda_available=False):
         super().__init__("torch.cuda")
@@ -1557,6 +1557,8 @@ class _CudaModuleWrapper(ModuleType):
         self._musa_module = musa_module
         self._force_cuda_available = force_cuda_available
         self._cudart_wrapper = None
+        self._cuda_created_attrs: Set[str] = set()
+        self._cuda_shadowed_originals: Dict[str, Any] = {}
         _bind_musa_module_sync(musa_module, self)
         self._seed_initial_cache()
         _migrate_pre_import_cuda_overrides(original_cuda, musa_module, self)
@@ -1678,7 +1680,13 @@ class _CudaModuleWrapper(ModuleType):
             parent = self._musa_module
             for part in parts[:-1]:
                 parent = getattr(parent, part)
-            setattr(parent, parts[-1], value)
+            leaf = parts[-1]
+            if hasattr(parent, leaf):
+                if name not in self._cuda_created_attrs:
+                    self._cuda_shadowed_originals.setdefault(name, getattr(parent, leaf))
+            else:
+                self._cuda_created_attrs.add(name)
+            setattr(parent, leaf, value)
             if hasattr(self._musa_module, "__dict__") and name in self._musa_module.__dict__:
                 self._set_musa_direct(name, value)
             if name not in self._NO_CACHE:
@@ -1690,6 +1698,11 @@ class _CudaModuleWrapper(ModuleType):
                 object.__setattr__(self, name, value)
             return
 
+        if hasattr(self._musa_module, name):
+            if name not in self._cuda_created_attrs:
+                self._cuda_shadowed_originals.setdefault(name, getattr(self._musa_module, name))
+        else:
+            self._cuda_created_attrs.add(name)
         self._set_musa_direct(name, value)
         if name not in self._NO_CACHE:
             object.__setattr__(self, name, value)
@@ -1716,7 +1729,8 @@ class _CudaModuleWrapper(ModuleType):
                 if (name == "is_available" and self._force_cuda_available)
                 else self._original_cuda
             )
-            if hasattr(target, name):
+            if name in self._cuda_created_attrs and hasattr(target, name):
+                self._cuda_created_attrs.discard(name)
                 if target is self._musa_module:
                     self._del_musa_direct(name)
                 else:
@@ -1734,11 +1748,17 @@ class _CudaModuleWrapper(ModuleType):
             parent = self._musa_module
             for part in parts[:-1]:
                 parent = getattr(parent, part)
-            if hasattr(parent, parts[-1]):
-                delattr(parent, parts[-1])
-                had_any = True
-            if hasattr(self._musa_module, "__dict__") and name in self._musa_module.__dict__:
-                self._del_musa_direct(name)
+            leaf = parts[-1]
+            if name in self._cuda_created_attrs:
+                self._cuda_created_attrs.discard(name)
+                if hasattr(parent, leaf):
+                    delattr(parent, leaf)
+                    had_any = True
+            elif name in self._cuda_shadowed_originals:
+                orig_val = self._cuda_shadowed_originals.pop(name)
+                setattr(parent, leaf, orig_val)
+                if hasattr(self._musa_module, "__dict__") and name in self._musa_module.__dict__:
+                    self._set_musa_direct(name, orig_val)
                 had_any = True
             if not had_any:
                 raise AttributeError(name)
@@ -1753,8 +1773,14 @@ class _CudaModuleWrapper(ModuleType):
         had_local = name in self.__dict__
         if had_local:
             object.__delattr__(self, name)
-        if hasattr(self._musa_module, name):
-            self._del_musa_direct(name)
+        if name in self._cuda_created_attrs:
+            self._cuda_created_attrs.discard(name)
+            if hasattr(self._musa_module, name):
+                self._del_musa_direct(name)
+        elif name in self._cuda_shadowed_originals:
+            orig_val = self._cuda_shadowed_originals.pop(name)
+            self._set_musa_direct(name, orig_val)
+            had_local = True
         elif not had_local:
             raise AttributeError(name)
         if name in self._REVERSE_REMAP_ATTRS:
