@@ -2162,6 +2162,112 @@ def _patch_stream_cuda_stream():
         MUSAStream.cuda_stream = cuda_stream
 
 
+def _install_event_cuda_event(event_cls):
+    """Add ``cuda_event`` read-only property alias returning ``musa_event``."""
+    if not hasattr(event_cls, "cuda_event"):
+
+        @property
+        def cuda_event(self):
+            """Return the underlying event pointer (same as musa_event)."""
+            return self.musa_event
+
+        event_cls.cuda_event = cuda_event
+
+
+@patch_function
+@requires_import("torch_musa.core.stream")
+def _patch_event_cuda_event():
+    """Patch MUSA Event class to add ``cuda_event`` property (matching ``Stream.cuda_stream``)."""
+    from torch_musa.core.stream import Event as MUSAEvent
+
+    _install_event_cuda_event(MUSAEvent)
+
+
+def _load_musart_device_sync():
+    """Bind ``musaDeviceSynchronize`` from the loaded MUSA runtime via ``ctypes.CDLL``."""
+    import ctypes
+
+    cdll_cls = _original_ctypes_CDLL or ctypes.CDLL
+    sonames = (
+        "libmusart.so.2",
+        "libmusart.so",
+        "libmusart.so.1",
+        "/usr/local/musa/lib/libmusart.so",
+        "/usr/local/musa/lib64/libmusart.so",
+    )
+    rtld_noload = getattr(os, "RTLD_NOLOAD", 0)
+    modes = (os.RTLD_NOW | rtld_noload, os.RTLD_NOW) if rtld_noload else (os.RTLD_NOW,)
+    for mode in modes:
+        for soname in sonames:
+            try:
+                lib = cdll_cls(soname, mode=mode)
+                fn = lib.musaDeviceSynchronize
+                fn.argtypes = []
+                fn.restype = ctypes.c_int
+                return fn
+            except (OSError, AttributeError, TypeError):
+                continue
+    return None
+
+
+def _install_gil_free_musa_synchronize(
+    musac_module, musa_version, sync_fn, *, profiler_enabled_fn=None
+):
+    """Wrap ``musac_module._musa_synchronize`` on known ``torch_musa < 2.13.0.post2``."""
+    parsed_version = version_of(musa_version)
+    if not parsed_version.is_known or parsed_version >= "2.13.0.post2":
+        return False
+    original_sync = getattr(musac_module, "_musa_synchronize", None)
+    if (
+        original_sync is None
+        or sync_fn is None
+        or getattr(original_sync, "_torchada_gil_free", False) is True
+    ):
+        return False
+    if profiler_enabled_fn is None:
+        profiler_enabled_fn = getattr(getattr(torch, "autograd", None), "_profiler_enabled", None)
+
+    def _musa_synchronize():
+        """Synchronize the active MUSA device while releasing the Python GIL."""
+        if profiler_enabled_fn is not None and profiler_enabled_fn():
+            return original_sync()
+        rc = sync_fn()
+        if rc != 0:
+            original_sync()
+            raise RuntimeError(f"musaDeviceSynchronize failed with error {rc}")
+
+    _musa_synchronize._torchada_gil_free = True
+    _musa_synchronize.__wrapped__ = original_sync
+    musac_module._musa_synchronize = _musa_synchronize
+    return True
+
+
+@patch_function
+@requires_import("torch_musa")
+def _patch_musa_synchronize_gil():
+    """Release the GIL during ``_musa_synchronize`` on known ``torch_musa < 2.13.0.post2``.
+
+    ``torch.musa.synchronize()``, ``torch.cuda.synchronize()``, and
+    ``torch.accelerator.synchronize()`` all converge on
+    ``torch_musa._MUSAC._musa_synchronize()`` after device selection. Releases
+    prior to ``torch_musa 2.13.0.post2`` block in ``PyMusaSynchronize`` without
+    ``py::gil_scoped_release``; ``2.13.0.post2`` and later release the GIL in
+    C++, so this shim stays disarmed on ``>= 2.13.0.post2`` and unknown builds.
+    """
+    import torch_musa
+
+    musac_module = getattr(torch_musa, "_MUSAC", None)
+    if musac_module is None:
+        return
+    musa_version = getattr(torch_musa, "__version__", None) or getattr(
+        getattr(torch, "musa", None), "__version__", None
+    )
+    parsed_version = version_of(musa_version)
+    if not parsed_version.is_known or parsed_version >= "2.13.0.post2":
+        return
+    _install_gil_free_musa_synchronize(musac_module, musa_version, _load_musart_device_sync())
+
+
 @patch_function
 @requires_import("torch_musa")
 def _patch_autocast():
@@ -3159,6 +3265,8 @@ def apply_patches():
     - torch.cuda.* API -> torch.musa.*
     - torch.cuda.nvtx -> no-op stub
     - torch.cuda.Stream.cuda_stream -> musa_stream
+    - torch.cuda.Event.cuda_event -> musa_event
+    - GIL-releasing _musa_synchronize() on torch_musa < 2.13.0.post2
     - torch.Tensor.cuda() -> torch.Tensor.to("musa")
     - torch.Tensor.is_cuda -> True for MUSA tensors
     - torch.nn.Module.cuda() -> torch.nn.Module.to("musa")
