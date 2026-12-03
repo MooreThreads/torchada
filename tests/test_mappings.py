@@ -1549,6 +1549,7 @@ class TestCudaCompatHeaderParity:
         subprocess.run(
             [
                 mcc,
+                "--offload-arch=mp_31",
                 *extra_args,
                 "-x",
                 "musa",
