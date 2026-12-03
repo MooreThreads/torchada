@@ -7,6 +7,8 @@ These tests verify that torch.cuda.* APIs work transparently on MUSA.
 import ast
 import importlib.util
 import os
+import sys
+import types
 
 import pytest
 
@@ -5148,3 +5150,230 @@ class TestCudaModuleBidirectionalSync:
                     assert seen and seen[-1] == side
         assert torch.cuda.set_stream is orig
         assert torch.musa.set_stream is orig
+
+    def test_capability_queries_are_shadowed_not_written_through(self):
+        """Transformer Engine assigns both; a write-through made its property wrapper recurse."""
+        from torchada._patch import _CudaModuleWrapper
+
+        orig_cuda, musa, _ = self._make_fake_modules()
+        musa.get_device_capability = lambda device=None: (3, 1)
+        musa.get_device_properties = lambda device=None: "musa-properties"
+        cuda = _CudaModuleWrapper(orig_cuda, musa)
+
+        capability = lambda device=None: (8, 0)  # noqa: E731
+        cuda.get_device_capability = capability
+        assert cuda.get_device_capability is capability
+        assert musa.get_device_capability() == (3, 1)
+
+        def properties(device=None):
+            return musa.get_device_properties(device)
+
+        cuda.get_device_properties = properties
+        assert cuda.get_device_properties() == "musa-properties"
+        assert musa.get_device_properties() == "musa-properties"
+
+        # Every other name keeps the bidirectional sync.
+        def patched_set_stream(stream):
+            musa._active_stream = stream
+
+        cuda.set_stream = patched_set_stream
+        assert musa.set_stream is patched_set_stream
+
+        del cuda.get_device_capability
+        assert cuda.get_device_capability() == (3, 1)
+        assert musa.get_device_capability() == (3, 1)
+
+
+class TestTransformerEngineFlashAttention:
+    """Transformer Engine's FA2 selection sees the CUDA-equivalent capability; torch.cuda stays truthful."""
+
+    @pytest.fixture(autouse=True)
+    def _fresh_hook(self, monkeypatch):
+        from torchada import _patch
+
+        monkeypatch.setenv(_patch._TE_FA2_ENV, os.environ.get(_patch._TE_FA2_ENV, ""))
+        monkeypatch.setattr(
+            sys,
+            "meta_path",
+            [
+                finder
+                for finder in sys.meta_path
+                if not getattr(finder, "_torchada_transformer_engine_fa2", False)
+            ],
+        )
+        yield
+
+    @staticmethod
+    def _module(capability=(3, 1)):
+        from torchada import _patch
+
+        module = types.ModuleType(_patch._TE_FA2_MODULE)
+        module.get_device_compute_capability = lambda *args, **kwargs: capability
+        return module
+
+    def test_patch_lets_the_fa2_filters_pass(self):
+        """`< (8, 0)` and the `> 192` whitelist both accept the reported level."""
+        from torchada import _patch
+
+        module = self._module()
+        assert _patch._apply_transformer_engine_fa2(module) is True
+
+        capability = module.get_device_compute_capability()
+        assert capability == (8, 0)
+        assert not capability < (8, 0)
+        assert capability in ((8, 0), (9, 0), (10, 0), (12, 0))
+        assert module.get_device_compute_capability(0) == (8, 0)
+
+    def test_the_unpatched_function_keeps_the_musa_capability(self):
+        from torchada import _patch
+
+        module = self._module()
+        original = module.get_device_compute_capability
+        _patch._apply_transformer_engine_fa2(module)
+
+        # Everything that does not go through Transformer Engine's attention backend keeps
+        # (3, 1), including its own quantization and FlashAttention-3 gates.
+        assert original() == (3, 1)
+
+    def test_an_arch_without_a_table_row_keeps_its_capability(self):
+        from torchada import _patch
+
+        module = self._module((2, 2))
+        assert _patch._apply_transformer_engine_fa2(module) is True
+        assert module.get_device_compute_capability() == (2, 2)
+
+    def test_constant_result_marker_follows_the_original(self):
+        """Transformer Engine marks the original ``assume_constant_result``; Dynamo needs it on the wrapper too."""
+        from torchada import _patch
+
+        module = self._module()
+        module.get_device_compute_capability._dynamo_marked_constant = True
+        assert _patch._apply_transformer_engine_fa2(module) is True
+        assert getattr(module.get_device_compute_capability, "_dynamo_marked_constant", False)
+
+    def test_loader_applies_the_patch_after_exec_module(self):
+        """The deferred import path: the loader patches the module it just executed."""
+        from torchada import _patch
+
+        module = self._module()
+
+        class _Inner:
+            @staticmethod
+            def exec_module(target):
+                target.get_device_compute_capability = lambda *a, **k: (3, 1)
+
+        _patch._TransformerEngineFa2Loader(_Inner).exec_module(module)
+        assert module.get_device_compute_capability() == (8, 0)
+
+    def test_finder_patches_a_module_that_is_already_imported(self, monkeypatch):
+        """Import hook: an already-imported Transformer Engine is patched in place, other names are ignored."""
+        from torchada import _patch
+
+        finder = _patch._TransformerEngineFa2Finder()
+        assert finder.find_spec("some.other.module", None) is None
+
+        module = self._module()
+        monkeypatch.setitem(sys.modules, _patch._TE_FA2_MODULE, module)
+        assert finder.find_spec(_patch._TE_FA2_MODULE, None) is None
+        assert module.get_device_compute_capability() == (8, 0)
+
+    def test_disabled_leaves_te_alone(self, monkeypatch):
+        from torchada import _patch
+
+        monkeypatch.setenv(_patch._TE_FA2_ENV, "0")
+        module = self._module()
+        original = module.get_device_compute_capability
+
+        assert _patch._apply_transformer_engine_fa2(module) is False
+        assert module.get_device_compute_capability is original
+        assert _patch._install_transformer_engine_fa2() is False
+        assert not [
+            finder
+            for finder in sys.meta_path
+            if getattr(finder, "_torchada_transformer_engine_fa2", False)
+        ]
+
+    def test_already_imported_module_is_patched_on_install(self, monkeypatch):
+        from torchada import _patch
+
+        module = self._module()
+        monkeypatch.setitem(sys.modules, _patch._TE_FA2_MODULE, module)
+
+        assert _patch._install_transformer_engine_fa2() is True
+        assert module.get_device_compute_capability() == (8, 0)
+        finders = [
+            finder
+            for finder in sys.meta_path
+            if getattr(finder, "_torchada_transformer_engine_fa2", False)
+        ]
+        assert len(finders) == 1
+        assert _patch._install_transformer_engine_fa2() is False
+        assert len(finders) == 1
+
+    def test_install_is_a_no_op_when_the_module_is_never_imported(self):
+        from torchada import _patch
+
+        assert _patch._TE_FA2_MODULE not in sys.modules
+        assert _patch._install_transformer_engine_fa2() is True
+
+    @pytest.mark.musa
+    def test_real_te_selects_flash_attention_2(self):
+        """End-to-end guard: a Transformer Engine gate change must fail here, not in production."""
+        import torch
+
+        from torchada import _patch
+
+        # The class fixture removes torchada's finders; put this one back so the
+        # test exercises the same path a user process takes.
+        _patch._install_transformer_engine_fa2()
+        pytest.importorskip("transformer_engine.pytorch")
+        from transformer_engine.pytorch.attention.dot_product_attention import utils as dpa
+
+        if not dpa.FlashAttentionUtils.is_installed:
+            pytest.skip("flash-attn is not installed")
+
+        # The gate on Transformer Engine 2.13.0's branch already accepts (3, 1), so FA2 selection alone
+        # cannot tell the hook from the raw capability.  Assert what the gate reads.
+        assert dpa.get_device_compute_capability() == (8, 0), (
+            "torchada's Transformer Engine hook did not install; the gate would read the raw (3, 1) "
+            "and this test must not pass on a Transformer Engine release that already allows it"
+        )
+
+        for head_dim in (128, 192, 256):
+            params = dpa.AttentionParams(
+                qkv_type=torch.Tensor,
+                qkv_dtype=torch.bfloat16,
+                qkv_layout="sbh3d",
+                batch_size=1,
+                num_heads=16,
+                num_gqa_groups=16,
+                max_seqlen_q=1024,
+                max_seqlen_kv=1024,
+                head_dim_qk=head_dim,
+                head_dim_v=head_dim,
+                attn_mask_type="causal",
+                core_attention_bias_type="no_bias",
+                core_attention_bias_shape=None,
+                core_attention_bias_requires_grad=False,
+                attention_dropout=0.0,
+                is_training=True,
+            )
+            use_flash_attention_2 = dpa.get_attention_backend(params)[0]
+            assert use_flash_attention_2, (
+                "Transformer Engine stopped selecting FlashAttention-2 for head_dim=%d; its capability gate "
+                "changed and the scoped mapping in torchada needs to follow" % head_dim
+            )
+
+    def test_torch_cuda_keeps_reporting_the_musa_capability(self, monkeypatch):
+        import torch
+
+        from torchada import _patch
+
+        reported = torch.cuda.get_device_capability
+        module = self._module()
+        monkeypatch.setitem(sys.modules, _patch._TE_FA2_MODULE, module)
+        _patch._install_transformer_engine_fa2()
+
+        # The device's own answer is not rewritten: only Transformer Engine's backend selection
+        # consults the CUDA-equivalent level.
+        assert torch.cuda.get_device_capability is reported

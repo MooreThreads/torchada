@@ -292,6 +292,26 @@ torchada installs the provider as that module's `apply_rope_inplace`, which is w
 import SGLang; the hook covers both an already-imported and a later-imported module.
 SGLang core's own `RotaryEmbedding` dispatch is unchanged.
 
+### Transformer Engine
+
+Transformer Engine gates FlashAttention-2 on the NVIDIA SM level: a compute capability
+below `(8, 0)` turns it off, and `head_dim > 192` needs `(8, 0)`, `(9, 0)`, `(10, 0)` or
+`(12, 0)`. A MUSA device reports `(3, 1)`, so FA2 is never selected - including the MUSA
+flash-attn kernels that handle head_dim up to 256.
+
+torchada keeps `torch.cuda.get_device_capability()` truthful and overrides the level only
+inside Transformer Engine's attention-backend module, through a small table scoped to
+that consumer (`(3, 1)` -> `(8, 0)`):
+
+```python
+import torchada            # before transformer_engine
+import transformer_engine.pytorch
+```
+
+`TORCHADA_TRANSFORMER_ENGINE_FA2=0` opts out. Nothing else in Transformer Engine changes:
+quantization and FlashAttention-3 read the real `(3, 1)`, and FusedAttention stays off
+because the MUSA build returns `No_Backend` from `nvte_get_fused_attn_backend()`.
+
 ### Building C++ Extensions
 
 ```python
@@ -584,6 +604,7 @@ with `2.11.0.post2`, the fixed official implementations are used automatically.
 |----------|---------|--------|
 | `TORCHADA_PLATFORM` | auto-detect | Force platform detection: `cuda`, `musa`, or `cpu` |
 | `TORCHADA_FORCE_CUDA_AVAILABLE` | unset | `1` makes `torch.cuda.is_available()` report `torch.musa.is_available()` |
+| `TORCHADA_TRANSFORMER_ENGINE_FA2` | `1` | `0` keeps Transformer Engine's FlashAttention-2 selection on the real MUSA capability. See [Transformer Engine](#transformer-engine) |
 | `TORCHADA_EXCLUDE_DIRS` | unset | Extra include roots excluded from in-place source porting |
 | `TORCHADA_CUDA_GRAPH_DEBUG_DUMP_PATH` | unset | Directory for MUSA graph `.dot` dumps |
 | `TORCHADA_GRAPH_ROTATION` | `1` | `0` disables CUDA-graph executable rotation |
@@ -617,7 +638,7 @@ def is_musa():
 ## Performance
 
 torchada uses aggressive caching to minimize runtime overhead. The numbers below are
-the checked-in `benchmarks/benchmark_history.json` measurement for torchada 0.1.115
+the checked-in `benchmarks/benchmark_history.json` measurement for torchada 0.1.116
 (2026-10-09, MTT S5000, PyTorch and torch_musa `2.11.0.post2+musa5.2.0`), as median
 per-call overhead:
 
@@ -755,7 +776,7 @@ nvJPEG, libtorch-stable, FlashInfer, cutlass, thrust, ...).
 
 ```
 # pyproject.toml or requirements.txt
-torchada>=0.1.115
+torchada>=0.1.116
 ```
 
 ### Step 2: Conditional Import

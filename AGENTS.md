@@ -588,6 +588,7 @@ sync when a switch is added.
 |---|---|---|
 | `TORCHADA_PLATFORM` | auto-detect | Force platform: `cuda`, `musa`, or `cpu` |
 | `TORCHADA_FORCE_CUDA_AVAILABLE` | unset | `1` makes `torch.cuda.is_available()` report `torch.musa.is_available()` |
+| `TORCHADA_TRANSFORMER_ENGINE_FA2` | `1` | `0` keeps Transformer Engine's FlashAttention-2 selection on the real MUSA capability. The override lives in Transformer Engine's attention-backend module only; `torch.cuda` and the rest of Transformer Engine keep the real arch |
 | `TORCHADA_EXCLUDE_DIRS` | unset | Extra include roots excluded from in-place source porting |
 | `TORCHADA_GRAPH_ROTATION` | `1` | `0` disables CUDA-graph executable rotation |
 | `TORCHADA_GRAPH_EXEC_CAP` | `1900` | Live graph-executable cap per process |
@@ -599,6 +600,14 @@ sync when a switch is added.
 | `TORCHADA_DISABLE_OP_OVERRIDE_<OP_NAME>` | unset | `1` disables one override, e.g. `TORCHADA_DISABLE_OP_OVERRIDE_log=1` |
 | `MTGPU_TARGET` | visible devices, else `mp_31` | One arch, e.g. `mp_31`, for torchada's operator-override build |
 | `TORCH_MUSA_ARCH_LIST` | unset | torch_musa's `MUSAExtension` arch list, e.g. `31;32`; not read by torchada, rendered by `arch.torch_arch_list()` |
+
+`TORCHADA_TRANSFORMER_ENGINE_FA2` feeds Transformer Engine's attention backend a mapping
+scoped to that consumer in `_patch.py` (`(3, 1)` -> `(8, 0)`); there is no generic
+MUSA/CUDA capability correspondence, and every other module keeps the real arch.
+Transformer Engine's gates are policy, so a release that tightens them turns FA2 back
+off. `tests/test_cuda_patching.py::TestTransformerEngineFlashAttention::test_real_te_selects_flash_attention_2`
+asserts that module-local capability on MUSA: keep it green, and update the mapping in the
+same change.
 
 `TORCHADA_STABLE_ACCESSORS`, `TORCHADA_HAS_NATIVE_STABLE_DEVICE`,
 `TORCHADA_HAS_NATIVE_THO_DISPATCH`, `TORCHADA_STABLE_DEVICE_FALLBACK`,
