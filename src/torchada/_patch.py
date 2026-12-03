@@ -1511,7 +1511,8 @@ class _CudaModuleWrapper(ModuleType):
 
     Resolved attributes are cached in __dict__ (~50ns lookup), and attribute
     writes/deletions synchronize bidirectionally between torch.cuda and
-    torch.musa (except non-redirected attributes such as is_available).
+    torch.musa (except non-redirected attributes such as is_available, and the
+    read-only device-capability queries, whose writes stay on the wrapper).
     """
 
     _INTERNAL_ATTRS = frozenset(
@@ -1529,6 +1530,15 @@ class _CudaModuleWrapper(ModuleType):
 
     # Attributes that should NOT be redirected to torch.musa
     _NO_REDIRECT = {"is_available"}
+
+    # Names whose writes stay on the wrapper.  They are read-only queries, and a
+    # write-through would replace the torch.musa function the new value itself
+    # calls: Transformer Engine's MUSA init assigns both names, and its device
+    # properties wrapper reads torch.musa.get_device_properties, which recursed
+    # into itself (RecursionError) once writes started syncing to torch.musa.
+    _NO_WRITE_THROUGH = frozenset(
+        {"get_device_capability", "get_device_properties", "_get_device_properties"}
+    )
 
     # Special attribute mappings for attributes not at top level of torch_musa
     # Maps attribute name -> dot-separated path within torch_musa
@@ -1675,6 +1685,10 @@ class _CudaModuleWrapper(ModuleType):
                 object.__setattr__(self, name, value)
             return
 
+        if name in self._NO_WRITE_THROUGH:
+            object.__setattr__(self, name, value)
+            return
+
         if name in self._SPECIAL_ATTRS:
             parts = self._SPECIAL_ATTRS[name].split(".")
             parent = self._musa_module
@@ -1738,6 +1752,12 @@ class _CudaModuleWrapper(ModuleType):
             elif not had_local:
                 raise AttributeError(name)
             return
+
+        if name in self._NO_WRITE_THROUGH:
+            if name in self.__dict__:
+                object.__delattr__(self, name)
+                return
+            raise AttributeError(name)
 
         if name in self._SPECIAL_ATTRS:
             had_any = False
@@ -2828,6 +2848,125 @@ def _patch_sglang_rope():
         _apply_sglang_rope_patch(rope)
 
 
+_TE_FA2_MODULE = "transformer_engine.pytorch.attention.dot_product_attention.utils"
+_TE_FA2_ATTRIBUTE = "get_device_compute_capability"
+_TE_FA2_ENV = "TORCHADA_TRANSFORMER_ENGINE_FA2"
+_TE_FA2_OFF_VALUES = frozenset({"0", "false", "no", "off", "disable", "disabled"})
+# MUSA archs Transformer Engine's FA2 gate should treat as sm80.  There is no universal MUSA/CUDA
+# capability correspondence, so the mapping stays scoped to this one consumer.
+_TE_FA2_CAPABILITY = {(3, 1): (8, 0)}
+
+
+def _transformer_engine_fa2_enabled() -> bool:
+    """TORCHADA_TRANSFORMER_ENGINE_FA2: unset means on; an explicit false word means off."""
+    value = os.environ.get(_TE_FA2_ENV)
+    return value is None or value.strip().lower() not in _TE_FA2_OFF_VALUES
+
+
+def _apply_transformer_engine_fa2(module) -> bool:
+    """Report the CUDA-equivalent capability inside Transformer Engine's attention-backend module.
+
+    Transformer Engine gates FlashAttention-2 on the NVIDIA SM level -- ``< (8, 0)`` disables it and
+    ``head_dim > 192`` needs ``(8, 0)``/``(9, 0)``/``(10, 0)``/``(12, 0)`` -- while a
+    MUSA device reports ``(3, 1)``.  The original function stays the source of the
+    real capability, and an arch this patch does not cover keeps it, so a device
+    without a consumer-specific equivalent is never given a made-up one.  Only this module's
+    answer changes: Transformer Engine's other modules and torch.cuda keep the MUSA capability.
+    """
+    if not _transformer_engine_fa2_enabled():
+        return False
+    original = getattr(module, _TE_FA2_ATTRIBUTE, None)
+    if original is None or getattr(original, "_torchada_fa2_capability", False):
+        return False
+
+    def capability(*args, **kwargs):
+        value = original(*args, **kwargs)
+        try:
+            major, minor = value
+        except (TypeError, ValueError):
+            return value
+        equivalent = _TE_FA2_CAPABILITY.get((major, minor))
+        return value if equivalent is None else equivalent
+
+    capability._torchada_fa2_capability = True
+    # Transformer Engine marks the original ``@torch.compiler.assume_constant_result`` (it sets
+    # ``_dynamo_marked_constant``).  Keep that promise on the wrapper, otherwise
+    # Dynamo traces into it instead of treating the result as a constant.
+    if getattr(original, "_dynamo_marked_constant", False):
+        capability._dynamo_marked_constant = True
+    setattr(module, _TE_FA2_ATTRIBUTE, capability)
+    return True
+
+
+class _TransformerEngineFa2Loader:
+    def __init__(self, loader):
+        self.loader = loader
+
+    def create_module(self, spec):
+        if hasattr(self.loader, "create_module"):
+            return self.loader.create_module(spec)
+        return None
+
+    def exec_module(self, module):
+        self.loader.exec_module(module)
+        _apply_transformer_engine_fa2(module)
+
+
+class _TransformerEngineFa2Finder:
+    """Patch Transformer Engine's attention-backend module when it is imported, not when torchada is."""
+
+    _torchada_transformer_engine_fa2 = True
+
+    def find_spec(self, fullname, path, target=None):
+        if fullname != _TE_FA2_MODULE:
+            return None
+        if fullname in sys.modules:
+            _apply_transformer_engine_fa2(sys.modules[fullname])
+            return None
+        for finder in sys.meta_path:
+            if finder is self:
+                continue
+            spec = finder.find_spec(fullname, path, target)
+            if spec is None or spec.loader is None:
+                continue
+            spec.loader = _TransformerEngineFa2Loader(spec.loader)
+            return spec
+        return None
+
+
+def _install_transformer_engine_fa2() -> bool:
+    """Install the import hook, once, and patch the module if Transformer Engine is already loaded."""
+    if not _transformer_engine_fa2_enabled():
+        return False
+    for finder in sys.meta_path:
+        if getattr(finder, "_torchada_transformer_engine_fa2", False):
+            return False
+    sys.meta_path.insert(0, _TransformerEngineFa2Finder())
+    module = sys.modules.get(_TE_FA2_MODULE)
+    if module is not None:
+        _apply_transformer_engine_fa2(module)
+    return True
+
+
+@patch_function
+def _patch_transformer_engine_fa2():
+    """Let Transformer Engine's attention backend select FlashAttention-2 on MUSA.
+
+    The capability torch.cuda reports stays truthful; only Transformer Engine's attention-backend
+    module sees the CUDA-equivalent level, and only for the FA2 selection those
+    filters guard.  The patch is an import hook, so Transformer Engine may be imported before or
+    after torchada.
+    """
+    if not is_musa_platform():
+        return
+    if _install_transformer_engine_fa2():
+        logger.info(
+            "%s: Transformer Engine's attention backend now sees the CUDA-equivalent "
+            "compute capability",
+            _TE_FA2_ENV,
+        )
+
+
 class _CDLLWrapper:
     """
     Wrapper for ctypes.CDLL that automatically translates CUDA/NCCL function names
@@ -3263,6 +3402,8 @@ def apply_patches():
     This includes:
     - torch.device("cuda") -> torch.device("musa")
     - torch.cuda.* API -> torch.musa.*
+    - Transformer Engine's attention-backend capability lookup -> CUDA equivalent, so
+      FlashAttention-2 is selectable on MUSA (TORCHADA_TRANSFORMER_ENGINE_FA2=0 opts out)
     - torch.cuda.nvtx -> no-op stub
     - torch.cuda.Stream.cuda_stream -> musa_stream
     - torch.cuda.Event.cuda_event -> musa_event

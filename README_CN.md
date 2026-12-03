@@ -266,6 +266,25 @@ torchada 会把该提供方安装为模块的 `apply_rope_inplace`，即
 SGLang；该钩子同时覆盖已导入和之后才导入的模块。SGLang 核心自身的 `RotaryEmbedding`
 dispatch 保持不变。
 
+### Transformer Engine
+
+Transformer Engine 用 NVIDIA 的 SM 等级来判断 FlashAttention-2：计算能力低于 `(8, 0)`
+直接关闭，`head_dim > 192` 则只在 `(8, 0)`、`(9, 0)`、`(10, 0)`、`(12, 0)` 时放行。MUSA
+设备上报 `(3, 1)`，于是 FA2 永远不会被选中 —— 包括 MUSA flash-attn 里支持 head_dim 到 256
+的那些 kernel。
+
+torchada 保持 `torch.cuda.get_device_capability()` 的真实值，只替换 Transformer Engine
+注意力后端模块里读到的等级，使用补丁内一张只属于该使用场景的小表（`(3, 1)` -> `(8, 0)`）：
+
+```python
+import torchada            # 必须早于 transformer_engine
+import transformer_engine.pytorch
+```
+
+`TORCHADA_TRANSFORMER_ENGINE_FA2=0` 可关闭。Transformer Engine 的其他部分不变：量化与
+FlashAttention-3 仍读到真实的 `(3, 1)`；FusedAttention 仍然不会被启用，因为 MUSA 构建下
+`nvte_get_fused_attn_backend()` 返回 `No_Backend`。
+
 ### 构建 C++ 扩展
 
 ```python
@@ -530,6 +549,7 @@ with torch.accelerator.stream(torch.musa.Stream()):
 |----------|--------|------|
 | `TORCHADA_PLATFORM` | 自动检测 | 强制指定平台：`cuda`、`musa` 或 `cpu` |
 | `TORCHADA_FORCE_CUDA_AVAILABLE` | 未设置 | 设为 `1` 时 `torch.cuda.is_available()` 返回 `torch.musa.is_available()` |
+| `TORCHADA_TRANSFORMER_ENGINE_FA2` | `1` | 设为 `0` 时 Transformer Engine 的 FlashAttention-2 选择仍使用真实 MUSA 能力值。见 [Transformer Engine](#transformer-engine) |
 | `TORCHADA_EXCLUDE_DIRS` | 未设置 | 原地源码移植额外排除的 include 根目录 |
 | `TORCHADA_CUDA_GRAPH_DEBUG_DUMP_PATH` | 未设置 | MUSA graph `.dot` dump 目录 |
 | `TORCHADA_GRAPH_ROTATION` | `1` | 设为 `0` 关闭 CUDA graph executable 轮换 |
