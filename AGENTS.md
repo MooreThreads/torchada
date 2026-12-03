@@ -81,7 +81,12 @@ before `import torch` and new patches inside a `@patch_function`:
    `is_cuda_platform()`, `is_cpu_platform()`, `is_gpu_device()`,
    `is_cuda_like_device()`. Never re-implement these checks locally.
 3. **Patching** (`_patch.py`) — `@patch_function`-decorated functions collected and
-   applied by `apply_patches()`; `is_patched()` reports state.
+   applied by `apply_patches()`; `is_patched()` reports state. TorchDynamo's
+   `TensorVariable.method_attr_is_cuda` hardcodes `device.type == "cuda"`, so
+   `_patch_dynamo_tensor_is_cuda` wraps it for MUSA, off by default and enabled with
+   `TORCHADA_DYNAMO_TENSOR_IS_CUDA=1`; the attribute is private and is looked up with
+   `getattr`, so a rename skips the patch instead of breaking `import torchada`, while
+   `TestDynamoTensorIsCuda::test_compiled_is_cuda_matches_eager` flags the drift.
 4. **Source porting for extensions** (`utils/cpp_extension.py` + `_mappings/`) —
    `SimplePorting` rewrites CUDA sources in place (no `<dir>_musa` mirror) using
    `MAPPING_RULE`; `.cu`/`.cuh` compile as MUSA by selecting the `-x musa` rule in
@@ -589,6 +594,7 @@ sync when a switch is added.
 | `TORCHADA_PLATFORM` | auto-detect | Force platform: `cuda`, `musa`, or `cpu` |
 | `TORCHADA_FORCE_CUDA_AVAILABLE` | unset | `1` makes `torch.cuda.is_available()` report `torch.musa.is_available()` |
 | `TORCHADA_TRANSFORMER_ENGINE_FA2` | `1` | `0` keeps Transformer Engine's FlashAttention-2 selection on the real MUSA capability. The override lives in Transformer Engine's attention-backend module only; `torch.cuda` and the rest of Transformer Engine keep the real arch |
+| `TORCHADA_DYNAMO_TENSOR_IS_CUDA` | unset | `1` (set before `import torchada`) makes `Tensor.is_cuda` True for MUSA tensors inside `torch.compile`, matching eager; opt-in because it changes every compiled graph and inference stacks may branch on it |
 | `TORCHADA_EXCLUDE_DIRS` | unset | Extra include roots excluded from in-place source porting |
 | `TORCHADA_GRAPH_ROTATION` | `1` | `0` disables CUDA-graph executable rotation |
 | `TORCHADA_GRAPH_EXEC_CAP` | `1900` | Live graph-executable cap per process |

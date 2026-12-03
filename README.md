@@ -216,7 +216,7 @@ Device metadata saved after importing torchada can also be restored with
 with PyTorch's safe-global allowlist when that API is available. Unrelated custom
 checkpoint classes still require their own explicit allowlisting.
 
-Three more patches keep compiled code working end to end:
+Three automatic patches plus one opt-in patch keep compiled code working end to end:
 
 - `torch.cuda._get_device_index` is mapped to its MUSA counterpart, which is what
   TorchDynamo calls to model `torch.cuda.device(...)`. Without it, compiling a
@@ -229,6 +229,12 @@ Three more patches keep compiled code working end to end:
 - `MUSA_VISIBLE_DEVICES` is authoritative and mirrored to `CUDA_VISIBLE_DEVICES`; when
   only the CUDA variable is set, it is copied to the MUSA variable. Inductor's autotune
   subprocess reads the MUSA variable.
+- TorchDynamo specializes `Tensor.is_cuda` to `device.type == "cuda"`, which bypassed
+  torchada's eager patch and made compiled code see `False` on MUSA. torchada reports
+  `True` inside compiled code too, matching eager; without it, CUDA code that asserts
+  `tensor.is_cuda` (e.g. Transformer Engine's `prepare_forward`) fails while tracing.
+  This is opt-in via `TORCHADA_DYNAMO_TENSOR_IS_CUDA=1` (default off), because it
+  changes what every compiled graph sees.
 
 On torch_musa releases before `2.11.0.post2`, missing `musa` entries in Inductor's
 matmul template-heuristic registry are filled in from the CUDA entries; newer releases
@@ -605,6 +611,7 @@ with `2.11.0.post2`, the fixed official implementations are used automatically.
 | `TORCHADA_PLATFORM` | auto-detect | Force platform detection: `cuda`, `musa`, or `cpu` |
 | `TORCHADA_FORCE_CUDA_AVAILABLE` | unset | `1` makes `torch.cuda.is_available()` report `torch.musa.is_available()` |
 | `TORCHADA_TRANSFORMER_ENGINE_FA2` | `1` | `0` keeps Transformer Engine's FlashAttention-2 selection on the real MUSA capability. See [Transformer Engine](#transformer-engine) |
+| `TORCHADA_DYNAMO_TENSOR_IS_CUDA` | unset | `1` (set before `import torchada`) makes compiled code see `Tensor.is_cuda == True` on MUSA, matching eager; opt-in because it changes every compiled graph. See [torch.compile](#torchcompile) |
 | `TORCHADA_EXCLUDE_DIRS` | unset | Extra include roots excluded from in-place source porting |
 | `TORCHADA_CUDA_GRAPH_DEBUG_DUMP_PATH` | unset | Directory for MUSA graph `.dot` dumps |
 | `TORCHADA_GRAPH_ROTATION` | `1` | `0` disables CUDA-graph executable rotation |
