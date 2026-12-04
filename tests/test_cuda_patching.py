@@ -5377,3 +5377,130 @@ class TestTransformerEngineFlashAttention:
         # The device's own answer is not rewritten: only Transformer Engine's backend selection
         # consults the CUDA-equivalent level.
         assert torch.cuda.get_device_capability is reported
+
+
+class TestDynamoTensorIsCuda:
+    """Dynamo specializes ``Tensor.is_cuda`` to ``device.type == "cuda"``; opt-in."""
+
+    @staticmethod
+    def _module():
+        from types import SimpleNamespace
+
+        class TensorVariable:
+            def __init__(self, device):
+                self.device = device
+
+            def method_attr_is_cuda(self, tx):
+                return "original"
+
+        return SimpleNamespace(TensorVariable=TensorVariable), TensorVariable
+
+    @staticmethod
+    def _install(monkeypatch):
+        """Opt in, install the real patch, and return what to restore."""
+        from torch._dynamo.variables.tensor import TensorVariable
+
+        from torchada import _patch
+
+        monkeypatch.setattr(_patch, "is_musa_platform", lambda: True)
+        monkeypatch.setenv(_patch._DYNAMO_TENSOR_IS_CUDA_ENV, "1")
+        original = TensorVariable.method_attr_is_cuda
+        _patch._patch_dynamo_tensor_is_cuda()
+        return original
+
+    def test_musa_tensor_reports_cuda_compatible(self):
+        from types import SimpleNamespace
+
+        from torchada import _patch
+
+        module, tensor_variable = self._module()
+        assert _patch._apply_dynamo_tensor_is_cuda(module)
+        result = tensor_variable(SimpleNamespace(type="musa")).method_attr_is_cuda(None)
+        assert result.value is True
+
+    def test_other_devices_keep_the_original_answer(self):
+        from types import SimpleNamespace
+
+        from torchada import _patch
+
+        module, tensor_variable = self._module()
+        assert _patch._apply_dynamo_tensor_is_cuda(module)
+        # torchada maps torch.device("cuda") to musa, so use plain device-like objects.
+        for device in (SimpleNamespace(type="cuda"), SimpleNamespace(type="cpu"), None):
+            assert tensor_variable(device).method_attr_is_cuda(None) == "original"
+
+    def test_module_without_the_method_is_left_alone(self):
+        from types import SimpleNamespace
+
+        from torchada import _patch
+
+        module = SimpleNamespace(TensorVariable=object)
+        assert not _patch._apply_dynamo_tensor_is_cuda(module)
+
+    def test_skips_off_musa_platform(self, monkeypatch):
+        from torchada import _patch
+
+        calls = []
+        monkeypatch.setattr(_patch, "is_musa_platform", lambda: False)
+        monkeypatch.setattr(
+            _patch, "_apply_dynamo_tensor_is_cuda", lambda module: calls.append(module) or True
+        )
+        _patch._patch_dynamo_tensor_is_cuda()
+        assert calls == []
+
+    def test_disabled_without_the_opt_in(self, monkeypatch):
+        from torchada import _patch
+
+        calls = []
+        monkeypatch.setattr(_patch, "is_musa_platform", lambda: True)
+        monkeypatch.setattr(
+            _patch, "_apply_dynamo_tensor_is_cuda", lambda module: calls.append(module) or True
+        )
+        monkeypatch.setenv(_patch._DYNAMO_TENSOR_IS_CUDA_ENV, "0")
+        _patch._patch_dynamo_tensor_is_cuda()
+        assert calls == []
+
+    def test_enabled_by_the_opt_in(self, monkeypatch):
+        from torch._dynamo.variables.tensor import TensorVariable
+
+        original = self._install(monkeypatch)
+        try:
+            assert getattr(TensorVariable.method_attr_is_cuda, "_torchada_musa_is_cuda", False)
+        finally:
+            TensorVariable.method_attr_is_cuda = original
+
+    def test_apply_is_idempotent(self):
+        from torchada import _patch
+
+        module, tensor_variable = self._module()
+        assert _patch._apply_dynamo_tensor_is_cuda(module)
+        patched = tensor_variable.method_attr_is_cuda
+        assert not _patch._apply_dynamo_tensor_is_cuda(module)
+        assert tensor_variable.method_attr_is_cuda is patched
+
+    @pytest.mark.musa
+    def test_not_installed_without_the_opt_in(self):
+        from torch._dynamo.variables.tensor import TensorVariable
+
+        from torchada import _patch
+
+        if _patch._dynamo_tensor_is_cuda_enabled():
+            pytest.skip("opt-in env is set for this run")
+        assert not getattr(TensorVariable.method_attr_is_cuda, "_torchada_musa_is_cuda", False)
+
+    @pytest.mark.musa
+    @pytest.mark.gpu
+    def test_compiled_is_cuda_matches_eager(self, monkeypatch):
+        import torch
+        from torch._dynamo.variables.tensor import TensorVariable
+
+        original = self._install(monkeypatch)
+        try:
+            tensor = torch.randn(2, device="musa")
+            assert tensor.is_cuda
+            # fullgraph forces the trace: without the patch this returns False instead
+            # of falling back to eager and masking the drift.
+            compiled = torch.compile(lambda x: x.is_cuda, fullgraph=True)
+            assert compiled(tensor) is True
+        finally:
+            TensorVariable.method_attr_is_cuda = original
