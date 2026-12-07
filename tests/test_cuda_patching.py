@@ -3277,7 +3277,12 @@ class TestFlashAttnPatching:
         from torchada._patch import _patch_flash_attn
 
         # Save and shadow any real modules we are about to replace.
-        shadowed = ("flash_attn_interface", "sgl_kernel", "sgl_kernel.flash_attn")
+        shadowed = (
+            "flash_attn_interface",
+            "sgl_fa3",
+            "sgl_kernel",
+            "sgl_kernel.flash_attn",
+        )
         saved = {name: sys.modules.pop(name, None) for name in shadowed}
 
         try:
@@ -3332,6 +3337,17 @@ class TestFlashAttnPatching:
             from sgl_kernel.flash_attn import flash_attn_varlen_func as imported
 
             assert imported is fake_fai.flash_attn_varlen_func
+
+            # Standalone sgl_fa3 imports resolve to the MUSA FA3 provider.
+            from sgl_fa3 import flash_attn_varlen_func as imported_sgl_fa3
+
+            assert imported_sgl_fa3 is fake_fai.flash_attn_varlen_func
+
+            # A real sgl_fa3 module wins over the compatibility alias.
+            installed_sgl_fa3 = ModuleType("sgl_fa3")
+            sys.modules["sgl_fa3"] = installed_sgl_fa3
+            _patch_flash_attn()
+            assert sys.modules["sgl_fa3"] is installed_sgl_fa3
 
             # kvcache kernel natively supports only_qv -> not wrapped, still
             # receives the argument.
