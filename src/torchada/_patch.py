@@ -2664,8 +2664,9 @@ def _patch_flash_attn():
         from sgl_kernel.flash_attn import flash_attn_varlen_func
 
     On MUSA, the mate package provides an equivalent flash_attn_interface package.
-    This patch registers flash_attn_interface as sgl_kernel.flash_attn in sys.modules
-    so that code using sgl_kernel.flash_attn works transparently on MUSA.
+    This patch registers flash_attn_interface as sgl_kernel.flash_attn and
+    sgl_fa3 in sys.modules so that code using either interface works
+    transparently on MUSA.
 
     If sgl_kernel is not installed, a stub module is created so that
     sgl_kernel.flash_attn imports still resolve correctly.
@@ -2687,6 +2688,7 @@ def _patch_flash_attn():
     sgl_kernel = sys.modules["sgl_kernel"]
     sgl_kernel.flash_attn = flash_attn_interface
     sys.modules["sgl_kernel.flash_attn"] = flash_attn_interface
+    sys.modules.setdefault("sgl_fa3", flash_attn_interface)
 
     # Newer callers (e.g. sglang's FA3 path) pass an ``only_qv`` argument to the
     # flash attention entry points. The MUSA flash_attn_interface package does
