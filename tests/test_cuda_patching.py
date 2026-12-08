@@ -214,6 +214,33 @@ class TestTorchCudaAmp:
                     pytest.skip(f"MUSA driver issue: {e}")
                 raise
 
+    @pytest.mark.musa
+    def test_legacy_torch_autocast_alias_is_translated(self):
+        """The top-level torch.autocast alias is retargeted like torch.amp.autocast."""
+        import torch
+
+        assert hasattr(torch, "autocast")
+        assert torch.autocast is torch.amp.autocast
+
+    @pytest.mark.musa
+    @pytest.mark.gpu
+    def test_legacy_torch_autocast_runs_autocast(self):
+        """torch.autocast(device_type='cuda') casts on MUSA, like torch.amp.autocast."""
+        import torch
+
+        x = torch.randn(4, 4, device="musa", dtype=torch.float32)
+        with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+            keyword_dtype = (x @ x).dtype
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            positional_dtype = (x @ x).dtype
+        with torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16):
+            reference_dtype = (x @ x).dtype
+
+        assert keyword_dtype == positional_dtype == reference_dtype == torch.bfloat16
+
+        with torch.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=False):
+            assert (x @ x).dtype == torch.float32
+
     def test_grad_scaler_creation(self):
         """Test GradScaler can be created."""
         import torch

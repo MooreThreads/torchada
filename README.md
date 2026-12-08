@@ -68,7 +68,7 @@ That's it! Supported `torch.cuda.*` APIs are automatically redirected to `torch.
 | Tensor factories | `torch.zeros(..., device="cuda")`, `torch.asarray(..., device="cuda")`, the `*_like` family |
 | Memory management | `torch.cuda.memory_allocated()`, `empty_cache()`, `torch.cuda.memory.*`, CUDA memory-pool APIs |
 | Synchronization | `torch.cuda.synchronize()`, `Stream`, `Event`, `torch.cuda.streams` |
-| Mixed precision | `torch.cuda.amp.autocast()`, `GradScaler()` |
+| Mixed precision | `torch.amp.autocast()`, legacy `torch.autocast()`, `torch.cuda.amp.autocast()`, `GradScaler()` |
 | CUDA Graphs | `torch.cuda.CUDAGraph`, `torch.cuda.graph()`, executable rotation for deep models |
 | CUDA Runtime | `torch.cuda.cudart()` → uses MUSA runtime, `torch._C._cuda_getCurrentRawStream` and inductor `_C` shims, `torch.cuda.current_blas_handle()`, pooled-workspace clearing |
 | Profiler | `ProfilerActivity.CUDA` → uses PrivateUse1 |
@@ -645,7 +645,7 @@ def is_musa():
 ## Performance
 
 torchada uses aggressive caching to minimize runtime overhead. The numbers below are
-the checked-in `benchmarks/benchmark_history.json` measurement for torchada 0.1.118
+the checked-in `benchmarks/benchmark_history.json` measurement for torchada 0.1.119
 (2026-10-09, MTT S5000, PyTorch and torch_musa `2.11.0.post2+musa5.2.0`), as median
 per-call overhead:
 
@@ -783,7 +783,7 @@ nvJPEG, libtorch-stable, FlashInfer, cutlass, thrust, ...).
 
 ```
 # pyproject.toml or requirements.txt
-torchada>=0.1.118
+torchada>=0.1.119
 ```
 
 ### Step 2: Conditional Import

@@ -2292,7 +2292,8 @@ def _patch_musa_synchronize_gil():
 @requires_import("torch_musa")
 def _patch_autocast():
     """
-    Ensure torch.amp.autocast works with 'cuda' device_type on MUSA.
+    Ensure torch.amp.autocast and the legacy torch.autocast alias work with
+    'cuda' device_type on MUSA.
     """
     if not hasattr(torch, "amp") or not hasattr(torch.amp, "autocast"):
         return
@@ -2307,6 +2308,13 @@ def _patch_autocast():
             super().__init__(device_type, *args, **kwargs)
 
     torch.amp.autocast = PatchedAutocast
+
+    # torch.autocast is a separate alias bound at torch import time, so replacing
+    # torch.amp.autocast leaves it pointing at the untranslated class. Retarget it so
+    # the legacy spelling casts on MUSA as well; torch may drop the alias in a future
+    # release, in which case there is nothing to retarget.
+    if hasattr(torch, "autocast"):
+        torch.autocast = PatchedAutocast
 
 
 @patch_function
@@ -3418,7 +3426,7 @@ def apply_patches():
     - torch.cuda.CUDAGraph -> torch.musa.MUSAGraph
     - optional CUDA graph debug dumps via TORCHADA_CUDA_GRAPH_DEBUG_DUMP_PATH
     - torch.cuda.nccl -> torch.musa.mccl
-    - torch.amp.autocast(device_type='cuda') -> 'musa'
+    - torch.amp.autocast(device_type='cuda') -> 'musa' (and the legacy torch.autocast alias)
     - torch.mm / torch.bmm out_dtype= backport while the MUSA dtype overload
       does not write its result
     - torch.utils.cpp_extension (CUDAExtension, BuildExtension) -> MUSA versions
