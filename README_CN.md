@@ -67,7 +67,7 @@ torch.cuda.synchronize()
 | 张量工厂函数 | `torch.zeros(..., device="cuda")`、`torch.asarray(..., device="cuda")`、`*_like` 系列 |
 | 显存管理 | `torch.cuda.memory_allocated()`、`empty_cache()`、`torch.cuda.memory.*`、CUDA 显存池 API |
 | 同步 | `torch.cuda.synchronize()`, `Stream`, `Event`, `torch.cuda.streams` |
-| 混合精度 | `torch.cuda.amp.autocast()`, `GradScaler()` |
+| 混合精度 | `torch.amp.autocast()`、历史写法 `torch.autocast()`、`torch.cuda.amp.autocast()`、`GradScaler()` |
 | CUDA Graphs | `torch.cuda.CUDAGraph`、`torch.cuda.graph()`、深层模型的 graph executable 轮换 |
 | CUDA 运行时 | `torch.cuda.cudart()` → 使用 MUSA 运行时，`torch._C._cuda_getCurrentRawStream` 与 inductor `_C` 兼容垫片，`torch.cuda.current_blas_handle()`，显存池 workspace 清理 |
 | 性能分析 | `ProfilerActivity.CUDA` → 使用 PrivateUse1 |

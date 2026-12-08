@@ -68,7 +68,7 @@ That's it! Supported `torch.cuda.*` APIs are automatically redirected to `torch.
 | Tensor factories | `torch.zeros(..., device="cuda")`, `torch.asarray(..., device="cuda")`, the `*_like` family |
 | Memory management | `torch.cuda.memory_allocated()`, `empty_cache()`, `torch.cuda.memory.*`, CUDA memory-pool APIs |
 | Synchronization | `torch.cuda.synchronize()`, `Stream`, `Event`, `torch.cuda.streams` |
-| Mixed precision | `torch.cuda.amp.autocast()`, `GradScaler()` |
+| Mixed precision | `torch.amp.autocast()`, legacy `torch.autocast()`, `torch.cuda.amp.autocast()`, `GradScaler()` |
 | CUDA Graphs | `torch.cuda.CUDAGraph`, `torch.cuda.graph()`, executable rotation for deep models |
 | CUDA Runtime | `torch.cuda.cudart()` → uses MUSA runtime, `torch._C._cuda_getCurrentRawStream` and inductor `_C` shims, `torch.cuda.current_blas_handle()`, pooled-workspace clearing |
 | Profiler | `ProfilerActivity.CUDA` → uses PrivateUse1 |
