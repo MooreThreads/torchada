@@ -126,6 +126,9 @@ Python floor is 3.8 (`requires-python` in `pyproject.toml`); a new syntax or std
 dependency must not break 3.8. `setup.py` is only an editable-install shim —
 package metadata lives in `pyproject.toml`.
 
+Version changes on `main` publish through the PyPI Trusted Publishing workflow.
+See [Publishing to PyPI](CONTRIBUTING.md#publishing-to-pypi) for setup and retries.
+
 ## Code Style
 
 - **Formatter**: black, line-length 100 (pinned 24.10.0 in pre-commit)
