@@ -276,8 +276,8 @@ squash message:
 
 ## Publishing to PyPI
 
-Pull requests that change `pyproject.toml` or the publishing workflow build and
-check the wheel and sdist. On a push to `main`, the workflow compares
+Every pull request builds and checks the wheel and sdist from the proposed
+merge result. On a push to `main`, the workflow compares
 `[project].version` before and after the push. A version change builds and
 publishes both distributions from the pushed commit.
 
