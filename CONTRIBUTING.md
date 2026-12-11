@@ -6,7 +6,7 @@ Thank you for your interest in contributing to torchada! This guide will help yo
 - [Code Style](#code-style)
 - [Running Tests](#running-tests)
 - [Pull Request Requirements](#pull-request-requirements) — read this before you open a PR
-- [Version Bumps](#version-bumps) — every PR ends with its own bump commit
+- [Version Bumps](#version-bumps) — release PRs end with a separate bump commit
 - [Adding New Patches](#adding-new-patches)
 - [Critical Constraints](#critical-constraints)
 - [Review Comments](#review-comments) — resolve the threads you addressed
@@ -146,21 +146,18 @@ only some of the files that carry the version, will be sent back for a redo. If 
 an AI agent, `AGENTS.md` states the same rule together with the rest of the repository
 conventions.
 
-### Documentation-only pull requests are exempt
+### Documentation and CI automation are exempt from version bumps
 
-A diff that touches nothing but Markdown, the issue/PR templates, and the checked-in
-benchmark row — `README.md`, `README_CN.md`, `AGENTS.md`, `CONTRIBUTING.md`, `docs/*.md`,
+A diff that touches nothing but Markdown, the issue/PR templates, GitHub Actions
+workflows (`.github/workflows/`), and the checked-in benchmark row —
+`README.md`, `README_CN.md`, `AGENTS.md`, `CONTRIBUTING.md`, `docs/*.md`,
 `examples/*.md`, `.github/PULL_REQUEST_TEMPLATE.md`, `.github/ISSUE_TEMPLATE/`,
-`benchmarks/benchmark_history.json` — is a **documentation-only** PR. None of it ships
-(`packages.find` is scoped to `src/`), so realigning it is not a release. It carries **no bump commit** and **does not change the
-version**: the bump marks what ships, and a docs-only change ships nothing. It may still
-be several `docs: ...` commits — a refresh, a correction, a template — normally squashed
-into a single entry when merged.
+`benchmarks/benchmark_history.json` — carries **no bump commit** and **does not change
+the version**. A version bump marks a package release. Changes limited to
+documentation and CI automation need no release.
 
 The exemption ends the moment the same PR also touches source, tests, `pyproject.toml`,
-a bundled tuning config, or a workflow under `.github/workflows/` — workflows are
-automation, not documentation. Mixed PRs are normal PRs and need both commits, so keep
-a doc fix and a code fix in separate pull requests if you can.
+a bundled tuning config, or other package build inputs. Those PRs need both commits.
 
 ### Why the split is required
 
@@ -202,8 +199,8 @@ the wheel. That is why the checklist is `git grep`, not memory.
 `MAJOR.MINOR.PATCH` with the current line at `0.1.N`. Every PR that changes code,
 tests, or packaged data and merges to `main` raises `N` by exactly one
 (`0.1.103` -> `0.1.104`). Do not skip numbers, do not reuse a number, and do not leave
-a merged PR without a bump — except a documentation-only PR, which ships nothing and
-therefore does not bump.
+a merged release PR without a bump. Documentation/CI-only PRs retain the current
+version.
 
 ### Procedure
 
@@ -375,16 +372,16 @@ if version_of(getattr(torch.musa, "__version__", None)) < "2.11.0.post2":
 3. Make your changes (pre-commit hooks will auto-format on commit)
 4. Add tests for new functionality
 5. Ensure all tests pass
-6. Unless this is a documentation-only PR, add the version bump commit
+6. Unless this is a documentation/CI-only PR, add the version bump commit
    (`chore: bump torchada to X`) as the final commit
 7. Submit a pull request — GitHub pre-fills `.github/PULL_REQUEST_TEMPLATE.md`, which
    is the checklist below in the place you will actually see it
 
 ### Pull request checklist
 
-- [ ] At least two commits: the work, then `chore: bump torchada to <version>` (documentation-only PR: no bump commit)
-- [ ] `git grep -nF '<old version>' -- <the seven carriers>` returns nothing
-- [ ] Newest `benchmarks/benchmark_history.json` row relabeled to `<version>` (`git diff --stat`: one insertion, one deletion)
+- [ ] For a release PR: work commit(s), then `chore: bump torchada to <version>`
+- [ ] For a bump PR: `git grep -nF '<old version>' -- <the seven carriers>` returns nothing
+- [ ] For a bump PR: newest `benchmarks/benchmark_history.json` row relabeled to `<version>` (`git diff --stat`: one insertion, one deletion)
 - [ ] `pre-commit run --all-files` passes
 - [ ] Tests pass (`pytest tests/`), or the PR states which subset ran and why
 - [ ] `README.md` and `README_CN.md` updated for anything user-visible
