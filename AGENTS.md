@@ -241,22 +241,18 @@ docker exec -w /ws <your-container> python -m pytest tests/ --tb=short
 Primary validation target is the newest `torch_musa` release the code gates
 against; when a change touches a version gate, test both sides of the bound.
 
-## Version Bumps: a PR needs at least two commits
+## Version Bumps: release PRs need at least two commits
 
 **Every PR that changes code, tests, or packaged data contains at least two
 commits: the work, then the bump.** Reviewers must be able to diff the behavior
 change and the version bump separately. A PR that mixes them in one commit will be
 asked to split.
 
-A **documentation-only PR** — a diff that touches nothing but Markdown, the issue/PR
-templates and the checked-in benchmark row (`AGENTS.md`, `CONTRIBUTING.md`, `README.md`,
-`README_CN.md`, `docs/`, `examples/*.md`, `.github/PULL_REQUEST_TEMPLATE.md`,
-`.github/ISSUE_TEMPLATE/`, `benchmarks/benchmark_history.json`) — carries **no bump
-commit** and **does not change the version**. None of those ship in the wheel
-(`packages.find` is scoped to `src/`), so realigning them is not a release. The bump marks what
-ships; a docs-only change ships nothing. It may still be several `docs:` commits (a
-refresh, a correction, a template), normally squashed into one entry on merge. Workflows
-under `.github/workflows/` are automation, not documentation, and are **not** exempt.
+A PR limited to documentation and CI automation carries **no bump commit** and
+**does not change the version**. Eligible files include `AGENTS.md`,
+`CONTRIBUTING.md`, `README.md`, `README_CN.md`, `docs/*.md`, `examples/*.md`,
+`.github/PULL_REQUEST_TEMPLATE.md`, `.github/ISSUE_TEMPLATE/`, `.github/workflows/`,
+and the checked-in benchmark row in `benchmarks/benchmark_history.json`.
 
 ```
 <work commit(s)>                       # feat/fix/perf/docs/test: what the PR is about
@@ -278,9 +274,9 @@ Rules:
 5. **Land the two commits separately.** Prefer rebase/merge over squash so `main`
    keeps the split. If the PR must be squashed, keep both entries in the squash
    body (`* feat(...): ...`, `* chore: bump torchada to X`).
-6. **Documentation-only PRs skip the bump** — no `chore:` commit at all.
+6. **Documentation/CI-only PRs skip the bump**.
    The moment the same PR also touches source, tests, `pyproject.toml`, a bundled
-   training/tuning config, or a workflow, it is a normal PR and needs both commits.
+   training/tuning config, or other package build inputs, it needs both commits.
 
 **The bump surface** — seven carriers, with `<version>` standing for the value
 currently in `pyproject.toml`. The placeholders are deliberate: this file and
@@ -697,8 +693,8 @@ platform-check caching (`_is_musa_platform_cached`), string translation caching
 Before claiming a change is ready:
 
 - [ ] Work commit(s) and one `chore: bump torchada to X` commit, in that order
-      (a docs-only PR has no bump commit at all).
-- [ ] `git grep -nF '<old version>' -- <the seven carriers>` returns nothing.
+      (documentation/CI-only PRs are exempt).
+- [ ] For a bump PR: `git grep -nF '<old version>' -- <the seven carriers>` returns nothing.
 - [ ] For a bump PR: the newest `benchmarks/benchmark_history.json` row carries the
       new version (`git diff --stat` there: 1 insertion, 1 deletion).
 - [ ] `pre-commit run --all-files` clean (no `--no-verify`).

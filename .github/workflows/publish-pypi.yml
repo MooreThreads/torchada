@@ -2,10 +2,6 @@ name: Publish torchada to PyPI
 
 on:
   pull_request:
-    branches: [main]
-    paths:
-      - pyproject.toml
-      - .github/workflows/publish-pypi.yml
   push:
     branches: [main]
 
