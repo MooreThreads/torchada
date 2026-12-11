@@ -274,6 +274,24 @@ squash message:
 * chore: bump torchada to 0.1.104
 ```
 
+## Publishing to PyPI
+
+Pull requests that change `pyproject.toml` or the publishing workflow build and
+check the wheel and sdist. On a push to `main`, the workflow compares
+`[project].version` before and after the push. A version change builds and
+publishes both distributions from the pushed commit.
+
+The publish job uses [PyPI Trusted Publishing](https://docs.pypi.org/trusted-publishers/adding-a-publisher/).
+The PyPI project's publisher uses owner `MooreThreads`, repository `torchada`,
+workflow filename `publish-pypi.yml`, and GitHub environment `pypi`. The
+environment allows deployments from `main`.
+
+If publishing fails, check the PyPI release files before retrying the job.
+PyPI filenames are immutable. For a partial upload, verify the hashes of the
+uploaded files against the workflow artifact before uploading any missing files
+from the same artifact. `./scripts/publish.sh --build` builds locally for
+inspection.
+
 ## Commit Messages
 
 Use a conventional prefix, optionally scoped to the touched module:
