@@ -531,6 +531,11 @@ my_lib.define("my_op(Tensor x) -> Tensor")
 my_lib.impl("my_op", my_func, "CUDA")  # Works on MUSA!
 ```
 
+For the `bitsandbytes` library, native `CUDA` kernels remain registered on CUDA:
+its CUDA shared-library entry points cannot consume MUSA tensors. PyTorch selects
+bitsandbytes' own PrivateUse1 implementation if provided, or its ATen composite
+implementation otherwise. This does not provide kernels missing from both backends.
+
 To override ATen operators at the C++ level on the `PrivateUse1` dispatch key
 instead, see [docs/custom_musa_ops.md](docs/custom_musa_ops.md).
 

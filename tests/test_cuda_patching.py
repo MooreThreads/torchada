@@ -2036,6 +2036,100 @@ class TestMusaWarnings:
 class TestLibraryImpl:
     """Test torch.library.Library.impl() patching for CUDA -> PrivateUse1 translation."""
 
+    @pytest.fixture(params=[False, True], ids=["composite-first", "cuda-first"])
+    def bitsandbytes_op(self, request):
+        """Register real kernels in both orders without importing bitsandbytes."""
+        import uuid
+
+        import torch
+
+        lib = torch.library.Library("bitsandbytes", "FRAGMENT")
+        name = "torchada_test_" + uuid.uuid4().hex
+        lib.define(f"{name}(Tensor x) -> Tensor")
+        op = getattr(torch.ops.bitsandbytes, name).default
+
+        def cuda_only(x):
+            raise RuntimeError("native CUDA entry point must not run on MUSA")
+
+        def composite(x):
+            return x + 1
+
+        if request.param:
+            lib.impl(op, cuda_only, "CUDA")
+        lib.impl(name, composite, "CompositeExplicitAutograd")
+        if not request.param:
+            lib.impl(op_name=name, fn=cuda_only, dispatch_key="CUDA")
+        return lib, name, op
+
+    @pytest.mark.musa
+    def test_bitsandbytes_cuda_registration(self, bitsandbytes_op):
+        """Dispatch registration and CPU/Meta execution need no visible GPU."""
+        import torch
+
+        lib, name, op = bitsandbytes_op
+        qualified = "bitsandbytes::" + name
+        has_kernel = torch._C._dispatch_has_kernel_for_dispatch_key
+        assert has_kernel(qualified, "CUDA")
+        assert has_kernel(qualified, "CompositeExplicitAutograd")
+        assert not has_kernel(qualified, "PrivateUse1")
+        lib.impl(name, lambda t: t + 3, "CPU")
+        lib.impl(name, torch.empty_like, "Meta")
+        x = torch.tensor([2.0], device="cpu")
+        torch.testing.assert_close(op(x), x + 3)
+        assert op(x.to("meta")).is_meta
+        with pytest.raises(TypeError):
+            lib.impl(name, None, "CUDA")
+
+    @pytest.mark.musa
+    @pytest.mark.gpu
+    def test_bitsandbytes_cuda_does_not_shadow_other_backends(self, bitsandbytes_op):
+        import torch
+
+        lib, name, op = bitsandbytes_op
+        x = torch.tensor([2.0], device="musa")
+        torch.testing.assert_close(op(x), x + 1)
+        lib.impl(name, lambda t: t + 2, "PrivateUse1")
+        torch.testing.assert_close(op(x), x + 2)
+
+    @pytest.mark.musa
+    @pytest.mark.parametrize("namespace", ["bitsandbytes", "torchada_control"])
+    def test_register_kernel_cuda_namespace(self, namespace):
+        """The public decorator can wrap the callable; only the owning namespace matters."""
+        import uuid
+
+        import torch
+
+        lib = torch.library.Library(namespace, "FRAGMENT")
+        name = "torchada_test_" + uuid.uuid4().hex
+        qualified = f"{namespace}::{name}"
+        lib.define(f"{name}(Tensor x) -> Tensor")
+
+        @torch.library.register_kernel(qualified, "cuda", lib=lib)
+        def cuda_only(x):
+            return x + 1
+
+        has_kernel = torch._C._dispatch_has_kernel_for_dispatch_key
+        assert has_kernel(qualified, "CUDA") == (namespace == "bitsandbytes")
+        assert has_kernel(qualified, "PrivateUse1") == (namespace != "bitsandbytes")
+
+    @pytest.mark.musa
+    @pytest.mark.parametrize(
+        "prefix", ["Autograd", "Autocast", "Sparse", "SparseCsr", "Quantized", "NestedTensor"]
+    )
+    def test_bitsandbytes_derived_cuda_keys_still_translate(self, prefix):
+        import uuid
+
+        import torch
+
+        lib = torch.library.Library("bitsandbytes", "FRAGMENT")
+        name = "torchada_test_" + uuid.uuid4().hex
+        qualified = "bitsandbytes::" + name
+        lib.define(f"{name}(Tensor x) -> Tensor")
+        lib.impl(name, lambda x: x + 1, prefix + "CUDA")
+        has_kernel = torch._C._dispatch_has_kernel_for_dispatch_key
+        assert has_kernel(qualified, prefix + "PrivateUse1")
+        assert not has_kernel(qualified, prefix + "CUDA")
+
     @pytest.mark.gpu
     def test_library_impl_cuda_translated(self):
         """Test that Library.impl with 'CUDA' works on MUSA tensors."""
