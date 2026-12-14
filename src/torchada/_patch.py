@@ -2405,7 +2405,9 @@ def _patch_library_impl():
     with CUDA backends, they won't work with MUSA tensors. This patch automatically
     translates CUDA dispatch keys to PrivateUse1 equivalents:
 
-        CUDA -> PrivateUse1
+        CUDA -> PrivateUse1 (except in the ``bitsandbytes`` namespace, where
+            CUDA registrations stay on CUDA so that CUDA-only kernels do not
+            shadow native MUSA or composite implementations)
         AutogradCUDA -> AutogradPrivateUse1
         AutocastCUDA -> AutocastPrivateUse1
         SparseCUDA -> SparsePrivateUse1
@@ -2442,8 +2444,12 @@ def _patch_library_impl():
         bound = sig.bind(self, *args, **kwargs)
         bound.apply_defaults()
 
-        if bound.arguments.get("dispatch_key") in cuda_dispatch_key_map:
-            bound.arguments["dispatch_key"] = cuda_dispatch_key_map[bound.arguments["dispatch_key"]]
+        dispatch_key = bound.arguments.get("dispatch_key")
+        # Keep bitsandbytes CUDA registrations on CUDA (see docstring).
+        if dispatch_key in cuda_dispatch_key_map and not (
+            dispatch_key == "CUDA" and self.ns == "bitsandbytes"
+        ):
+            bound.arguments["dispatch_key"] = cuda_dispatch_key_map[dispatch_key]
 
         return original_impl(*bound.args, **bound.kwargs)
 

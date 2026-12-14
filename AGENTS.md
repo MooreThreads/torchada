@@ -107,7 +107,9 @@ before `import torch` and new patches inside a `@patch_function`:
    `version_of(getattr(torch.musa, "__version__", None)) < "2.11.0.post2"`.
 
 MUSA tensors dispatch to `PrivateUse1`, not `CUDA`: every dispatch key, device
-string, or factory kwarg crossing the boundary must be translated.
+string, or factory kwarg crossing the boundary must be translated. A native
+`bitsandbytes` CUDA kernel is not a portable operation crossing that boundary:
+keep its CUDA registration so it cannot shadow the library's MUSA/composite kernels.
 
 ## Build and Install
 

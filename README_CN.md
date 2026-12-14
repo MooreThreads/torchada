@@ -479,6 +479,8 @@ my_lib.define("my_op(Tensor x) -> Tensor")
 my_lib.impl("my_op", my_func, "CUDA")  # 在 MUSA 上也能工作！
 ```
 
+对 `bitsandbytes` 命名空间，原生 `CUDA` 内核仍注册在 CUDA 上：这些 CUDA 动态库入口不能处理 MUSA 张量。PyTorch 优先使用 bitsandbytes 自己注册的 PrivateUse1 内核，否则使用其 ATen 组合实现；两者都缺失的算子不会凭此获得支持。
+
 如需在 `PrivateUse1` dispatch key 上以 C++ 方式覆盖 ATen 算子，请参见
 [docs/custom_musa_ops.md](docs/custom_musa_ops.md)。
 
@@ -589,7 +591,7 @@ def is_musa():
 ## 性能
 
 torchada 使用激进的缓存策略来最小化运行时开销。下表的数字取自仓库中已提交的
-`benchmarks/benchmark_history.json`（torchada 0.1.120，2026-10-09，MTT S5000，
+`benchmarks/benchmark_history.json`（torchada 0.1.121，2026-10-09，MTT S5000，
 PyTorch 与 torch_musa `2.11.0.post2+musa5.2.0`），为每次调用的开销中位数：
 
 | 操作 | 开销 |
@@ -718,7 +720,7 @@ libtorch-stable、FlashInfer、cutlass、thrust 等）。
 
 ```
 # pyproject.toml 或 requirements.txt
-torchada>=0.1.120
+torchada>=0.1.121
 ```
 
 ### 步骤 2：条件导入
