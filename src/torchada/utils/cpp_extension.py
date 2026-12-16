@@ -37,6 +37,7 @@ import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
 from .._mapping import _MAPPING_RULE, EXT_REPLACED_MAPPING
+from .._mappings.compiler import port_half_ptx_source
 from .._platform import Platform, detect_platform, is_musa_platform
 
 logger = logging.getLogger(__name__)
@@ -423,6 +424,15 @@ def _rekey_stable_library_impl(source_code):
     return _STABLE_LIBRARY_IMPL_CUDA_RE.sub(r"\1PrivateUse1\2", source_code)
 
 
+def _has_asm_neutralization_rule(mapping_rule) -> bool:
+    """Return True when the active mapping rules neutralize ``asm volatile``."""
+    if isinstance(mapping_rule, dict):
+        return mapping_rule.get("asm volatile") == "if(0) asm volatile"
+    return any(
+        key == "asm volatile" and value == "if(0) asm volatile" for key, value in mapping_rule
+    )
+
+
 def _replace_porting_line(line, mapping_rule):
     """Apply mappings without rewriting nvJPEG text in project header paths."""
     for key, value in mapping_rule:
@@ -539,6 +549,8 @@ def _patch_simple_porting_modify_file(musa_sp):
             return
         with open(cuda_filepath, encoding="utf-8", errors="surrogateescape") as f:
             source_code = _rekey_stable_library_impl(f.read())
+            if _has_asm_neutralization_rule(self.mapping_rule):
+                source_code = port_half_ptx_source(source_code)
             lines = source_code.splitlines(keepends=True)
 
         def port_line(line):
@@ -868,6 +880,8 @@ def _port_cuda_source(source_code: str, mapping_rules: Optional[Dict[str, str]] 
         mapping_rules = _MAPPING_RULE
 
     source_code = _rekey_stable_library_impl(source_code)
+    if _has_asm_neutralization_rule(mapping_rules):
+        source_code = port_half_ptx_source(source_code)
 
     # Sort rules by length (longest first) to avoid partial replacements
     sorted_rules = sorted(mapping_rules.items(), key=lambda x: len(x[0]), reverse=True)

@@ -28,6 +28,35 @@ VECTOR_ADD_CU = os.path.join(CSRC_DIR, "vector_add.cu")
 class TestExtensionBuildSetup:
     """Test extension build setup and configuration."""
 
+    @pytest.mark.skipif(not torchada.is_musa_platform(), reason="Requires MUSA SimplePorting")
+    def test_port_half_conversion_header(self, tmp_path):
+        from setuptools import Distribution
+
+        from torchada.utils.cpp_extension import BuildExtension
+
+        source = (
+            "#pragma once\n"
+            r'asm volatile("cvt.f32.f16 %0, %1;\n" : "=f"(value) : "h"(bits));'
+            "\n"
+            'asm volatile("cvt.rn.f16x2.f32 %0, %1, %2;\\n"\n'
+            '             : "=r"(packed)\n'
+            '             : "f"(hi), "f"(lo));\n'
+        )
+        header = tmp_path / "convert.cuh"
+        native = tmp_path / "native.muh"
+        header.write_text(source)
+        native.write_text(source)
+        BuildExtension(Distribution())._port_directory(str(tmp_path))
+        ported = header.read_text()
+        assert ported.startswith("#pragma once\n#include <musa_fp16.h>\n")
+        assert (
+            "value = __half2float(__ushort_as_half(static_cast<unsigned short>(bits)));" in ported
+        )
+        assert "__float2half_rn(hi)" in ported
+        assert "__float2half_rn(lo)" in ported
+        assert "asm volatile" not in ported
+        assert native.read_text() == source
+
     def test_vector_add_cu_exists(self):
         """Test that vector_add.cu test file exists."""
         assert os.path.exists(VECTOR_ADD_CU), f"Test file not found: {VECTOR_ADD_CU}"

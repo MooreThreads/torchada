@@ -650,6 +650,163 @@ class TestMappingRobustness:
 class TestMappingApplication:
     """Test that mappings are correctly applied to source code."""
 
+    def test_scalar_half_conversions(self):
+        from torchada.utils.cpp_extension import _port_cuda_source
+
+        source = (
+            "#include <cuda_fp16.h>\n"
+            r'  asm volatile("cvt.f32.f16 %0, %1;\n" : "=f"(result) : "h"(bits));'
+            "\n"
+            r'  asm volatile("cvt.rn.f16.f32 %0, %1;\n" : "=h"(tmp.u16[0]) : "f"(vec.x));'
+            "\n"
+        )
+        expected = (
+            "#include <musa_fp16.h>\n"
+            "  result = __half2float(__ushort_as_half(static_cast<unsigned short>(bits)));\n"
+            "  tmp.u16[0] = __half_as_ushort(__float2half_rn(vec.x));\n"
+        )
+        assert _port_cuda_source(source) == expected
+        assert _port_cuda_source(expected) == expected
+        assert _port_cuda_source(source, {}) == source
+
+    def test_half_ptx_injects_musa_fp16_include_at_safe_top_level(self):
+        from torchada.utils.cpp_extension import _port_cuda_source
+
+        # File with #pragma once and conditional ROCm include must get <musa_fp16.h>
+        # right after #pragma once, NOT inside #ifdef USE_ROCM.
+        pragma_source = (
+            "#pragma once\n"
+            "#ifdef USE_ROCM\n"
+            "  #include <hip/hip_fp16.h>\n"
+            "#endif\n"
+            "inline __device__ float h2f(uint16_t h) {\n"
+            "  float f;\n"
+            r'  asm volatile("cvt.f32.f16 %0, %1;\n" : "=f"(f) : "h"(h));'
+            "\n"
+            "  return f;\n"
+            "}\n"
+        )
+        ported_pragma = _port_cuda_source(pragma_source)
+        assert ported_pragma.startswith("#pragma once\n#include <musa_fp16.h>\n#ifdef USE_ROCM\n")
+        assert _port_cuda_source(ported_pragma) == ported_pragma
+
+        # Classic include-guard header gets <musa_fp16.h> inside the guard.
+        guard_source = (
+            "/* header comment */\n"
+            "#ifndef TEST_HALF_H\n"
+            "#define TEST_HALF_H\n"
+            r'asm volatile("cvt.f32.f16 %0, %1;\n" : "=f"(f) : "h"(h));'
+            "\n"
+            "#endif\n"
+        )
+        ported_guard = _port_cuda_source(guard_source)
+        assert "#ifndef TEST_HALF_H\n#define TEST_HALF_H\n#include <musa_fp16.h>\n" in ported_guard
+        assert _port_cuda_source(ported_guard) == ported_guard
+
+        # Non-guard `#ifndef FOO / #define FOO / #endif` before code must NOT
+        # be mistaken for a file-spanning header guard.
+        short_ifndef = (
+            "#ifndef SOME_FLAG\n"
+            "#define SOME_FLAG\n"
+            "#endif\n"
+            r'asm volatile("cvt.f32.f16 %0, %1;\n" : "=f"(f) : "h"(h));'
+            "\n"
+        )
+        assert _port_cuda_source(short_ifndef).startswith("#include <musa_fp16.h>\n#ifndef SOME_FLAG\n")
+
+        # Bare snippet without guards prepends <musa_fp16.h> at top.
+        bare = r'asm volatile("cvt.f32.f16 %0, %1;\n" : "=f"(f) : "h"(h));' + "\n"
+        assert _port_cuda_source(bare).startswith("#include <musa_fp16.h>\n")
+
+    def test_packed_half_and_mov_b32_ptx_lowerings(self):
+        from torchada.utils.cpp_extension import _port_cuda_source
+
+        # Multiline cvt.rn.f16x2.f32 (PTX arg order: %0, %1=hi, %2=lo).
+        cvt_x2 = (
+            "#include <cuda_fp16.h>\n"
+            '  asm volatile("cvt.rn.f16x2.f32 %0, %1, %2;\\n"\n'
+            '               : "=r"(tmp.u32)\n'
+            '               : "f"(f.y), "f"(f.x));\n'
+        )
+        ported_cvt_x2 = _port_cuda_source(cvt_x2)
+        assert "asm volatile" not in ported_cvt_x2
+        assert "__ta_hi = __half_as_ushort(__float2half_rn(f.y))" in ported_cvt_x2
+        assert "__ta_lo = __half_as_ushort(__float2half_rn(f.x))" in ported_cvt_x2
+        assert (
+            "tmp.u32 = static_cast<unsigned int>(__ta_lo) | (static_cast<unsigned int>(__ta_hi) << 16)"
+            in ported_cvt_x2
+        )
+        assert _port_cuda_source(ported_cvt_x2) == ported_cvt_x2
+
+        # mov.b32 pack / unpack does not inject <musa_fp16.h>.
+        mov_src = (
+            '  asm volatile("mov.b32 %0, {%1, %1};" : "=r"(b) : "h"(a));\n'
+            '  asm volatile("mov.b32 {%0, %1}, %2;\\n" : "=h"(lo), "=h"(hi) : "r"(v));\n'
+        )
+        ported_mov = _port_cuda_source(mov_src)
+        assert "asm volatile" not in ported_mov
+        assert "#include <musa_fp16.h>" not in ported_mov
+        assert "lo = static_cast<unsigned short>(__ta_v);" in ported_mov
+        assert "hi = static_cast<unsigned short>(__ta_v >> 16);" in ported_mov
+        assert _port_cuda_source(ported_mov) == ported_mov
+
+        # Scalar and packed FP16 arithmetic (including multiline fma.rn.f16x2).
+        arith_src = (
+            "#include <cuda_fp16.h>\n"
+            '  asm volatile("add.f16 %0, %1, %2;\\n" : "=h"(c) : "h"(a), "h"(b));\n'
+            '  asm volatile("mul.f16 %0, %1, %2;\\n" : "=h"(c) : "h"(a), "h"(b));\n'
+            '  asm volatile("add.f16x2 %0, %1, %2;\\n" : "=r"(c2) : "r"(a2), "r"(b2));\n'
+            '  asm volatile("sub.f16x2 %0, %1, %2;\\n"\n'
+            '               : "=r"(h[0])\n'
+            '               : "r"(h[0]), "r"(MAGIC));\n'
+            '  asm volatile("mul.f16x2 %0, %1, %2;\\n" : "=r"(c2) : "r"(a2), "r"(b2));\n'
+            '  asm volatile("mul.rn.f16x2 %0, %1, %2;\\n" : "=r"(c2) : "r"(a2), "r"(b2));\n'
+            '  asm volatile("fma.rn.f16 %0, %1, %2, %3;\\n" : "=h"(c) : "h"(a), "h"(b), "h"(d));\n'
+            '  asm volatile("fma.rn.f16x2 %0, %1, %2, %3;\\n"\n'
+            '               : "=r"(d2)\n'
+            '               : "r"(a2), "r"(b2), "r"(c2));\n'
+        )
+        ported_arith = _port_cuda_source(arith_src)
+        assert "asm volatile" not in ported_arith
+        for intrinsic in (
+            "__hadd(",
+            "__hmul(",
+            "__hfma(",
+            "__hadd2(",
+            "__hsub2(",
+            "__hmul2(",
+            "__hfma2(",
+        ):
+            assert intrinsic in ported_arith
+        assert _port_cuda_source(ported_arith) == ported_arith
+
+    def test_commented_ptx_asm_is_not_rewritten(self):
+        from torchada._mappings.compiler import port_half_ptx_source
+
+        source = (
+            '// asm volatile("cvt.f32.f16 %0, %1;\\n" : "=f"(f) : "h"(h));\n'
+            "/*\n"
+            '  asm volatile("cvt.f32.f16 %0, %1;\\n" : "=f"(f) : "h"(h));\n'
+            "*/\n"
+        )
+        assert port_half_ptx_source(source) == source
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            r'asm volatile("cvt.rz.f16.f32 %0, %1;\n" : "=h"(bits) : "f"(value));',
+            r'asm volatile("cvt.f32.f16 %0, %1;\n" : "=f"(result) : "r"(bits));',
+            r'asm volatile("cvt.rn.f16x2.f32 %0, %1, %2;" : "=r"(out) : "r"(hi), "f"(lo));',
+            r'asm volatile("v_cvt_f32_f16 %0, %1;" : "=v"(f) : "v"(h));',
+            r'asm volatile("mov.b32 %0, %1;" : "=f"(eps_cache) : "f"(rms_eps));',
+            r'asm volatile("ld.global.cs.b32 %0, [%1];" : "=r"(val) : "l"(addr));',
+        ],
+    )
+    def test_other_asm_keeps_existing_fallback(self, source):
+        from torchada.utils.cpp_extension import _port_cuda_source
+
+        assert _port_cuda_source(source) == "if(0) " + source
+
     def test_port_cuda_source_basic(self):
         """Test basic source code porting."""
         from torchada.utils.cpp_extension import _port_cuda_source
