@@ -764,6 +764,7 @@ if is_nvidia() or is_musa():
 | [Xinference](https://github.com/xorbitsai/inference) | 模型服务 | ✅ 已合并 | — |
 | [LightLLM](https://github.com/ModelTC/LightLLM) | 模型服务 | ✅ 已合并 | — |
 | [LightX2V](https://github.com/ModelTC/LightX2V) | 图像/视频生成 | ✅ 已合并 | — |
+| [Cache-DiT](https://github.com/vipshop/cache-dit) | 图像/视频生成 | ✅ 已合并 | [cache-dit#1576](https://github.com/vipshop/cache-dit/pull/1576) |
 | [赤兔](https://github.com/thu-pacman/chitu) | 模型服务 | ✅ 已合并 | — |
 | [Mooncake](https://github.com/kvcache-ai/Mooncake) | KV 缓存 | ✅ 已合并 | — |
 | [ms-swift](https://github.com/modelscope/ms-swift) | 训练/微调 | ✅ 已合并 | — |
