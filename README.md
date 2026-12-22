@@ -832,7 +832,7 @@ if is_nvidia() or is_musa():
 | [Xinference](https://github.com/xorbitsai/inference) | Model Serving | ✅ Merged | — |
 | [LightLLM](https://github.com/ModelTC/LightLLM) | Model Serving | ✅ Merged | — |
 | [LightX2V](https://github.com/ModelTC/LightX2V) | Image/Video Generation | ✅ Merged | — |
-| [Cache-DiT](https://github.com/vipshop/cache-dit) | Image/Video Generation | ✅ Merged | [cache-dit#1576](https://github.com/vipshop/cache-dit/pull/1576) |
+| [Cache-DiT](https://github.com/vipshop/cache-dit) | Image/Video Generation | ✅ Merged | — |
 | [Chitu](https://github.com/thu-pacman/chitu) | Model Serving | ✅ Merged | — |
 | [Mooncake](https://github.com/kvcache-ai/Mooncake) | KVCache | ✅ Merged | — |
 | [ms-swift](https://github.com/modelscope/ms-swift) | Training / Fine-tuning | ✅ Merged | — |
