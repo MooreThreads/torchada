@@ -443,10 +443,11 @@ musa_arch.cache_tag(archs)        # torch.version.musa 为 "50200"（MUSA 5.2.0�
 archs[0].fp8                      # True：读自表中的行
 ```
 
-`musa_arch.ARCHS` 就是这张表：torchada 的使用方构建并校验的架构。目前只有一行
-`mp_31`（MTT S5000），支持 FP8 转换和 FP8 MMA，不支持 FP4 转换和 FP4 MMA。`MusaArch`
-只以计算能力标识，因此 `MusaArch(3, 1) in ARCHS` 成立；表中没有行的架构仍然可以作为
-编译目标，其所有特性均为 `False`。
+`musa_arch.ARCHS` 就是这张表：torchada 的使用方构建并校验的架构。目前包含 `mp_31`（MTT
+S5000，支持 FP8 转换和 FP8 MMA，不支持 FP4 转换和 FP4 MMA）与 `mp_32`（MTT S6000，同时支持
+FP8 与 FP4 转换和 MMA）。`MusaArch` 只以计算能力标识，因此 `MusaArch(3, 1) in ARCHS` 和
+`MusaArch(3, 2) in ARCHS` 均成立；表中没有行的架构仍然可以作为编译目标，其所有特性均为
+`False`。
 
 `target_archs(env, *, default="mp_31", check_device=False)` 返回去重并排序后的架构：
 
