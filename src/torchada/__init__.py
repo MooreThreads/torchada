@@ -37,7 +37,7 @@ if _should_sync_visible_devices_env():
 
 import torch
 
-__version__ = "0.1.122"
+__version__ = "0.1.123"
 
 from . import arch, cuda, utils
 
