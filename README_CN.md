@@ -443,10 +443,11 @@ musa_arch.cache_tag(archs)        # torch.version.musa 为 "50200"（MUSA 5.2.0�
 archs[0].fp8                      # True：读自表中的行
 ```
 
-`musa_arch.ARCHS` 就是这张表：torchada 的使用方构建并校验的架构。目前只有一行
-`mp_31`（MTT S5000），支持 FP8 转换和 FP8 MMA，不支持 FP4 转换和 FP4 MMA。`MusaArch`
-只以计算能力标识，因此 `MusaArch(3, 1) in ARCHS` 成立；表中没有行的架构仍然可以作为
-编译目标，其所有特性均为 `False`。
+`musa_arch.ARCHS` 就是这张表：torchada 的使用方构建并校验的架构。目前包含 `mp_31`（MTT
+S5000，支持 FP8 转换和 FP8 MMA，不支持 FP4 转换和 FP4 MMA）与 `mp_32`（MTT S6000，同时支持
+FP8 与 FP4 转换和 MMA）。`MusaArch` 只以计算能力标识，因此 `MusaArch(3, 1) in ARCHS` 和
+`MusaArch(3, 2) in ARCHS` 均成立；表中没有行的架构仍然可以作为编译目标，其所有特性均为
+`False`。
 
 `target_archs(env, *, default="mp_31", check_device=False)` 返回去重并排序后的架构：
 
@@ -591,7 +592,7 @@ def is_musa():
 ## 性能
 
 torchada 使用激进的缓存策略来最小化运行时开销。下表的数字取自仓库中已提交的
-`benchmarks/benchmark_history.json`（torchada 0.1.122，2026-10-09，MTT S5000，
+`benchmarks/benchmark_history.json`（torchada 0.1.123，2026-10-09，MTT S5000，
 PyTorch 与 torch_musa `2.11.0.post2+musa5.2.0`），为每次调用的开销中位数：
 
 | 操作 | 开销 |
@@ -720,7 +721,7 @@ libtorch-stable、FlashInfer、cutlass、thrust 等）。
 
 ```
 # pyproject.toml 或 requirements.txt
-torchada>=0.1.122
+torchada>=0.1.123
 ```
 
 ### 步骤 2：条件导入

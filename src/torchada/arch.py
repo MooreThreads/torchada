@@ -48,6 +48,7 @@ class _Row(NamedTuple):
 
 _ROWS: Dict[Tuple[int, int], _Row] = {
     (3, 1): _Row(fp8=True, fp4=False),
+    (3, 2): _Row(fp8=True, fp4=True),
 }
 _NO_ROW = _Row()
 

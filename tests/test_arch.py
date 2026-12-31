@@ -184,24 +184,30 @@ class TestMusaArch:
         assert sorted([MusaArch(4, 0), MP31, MP22, MP32]) == [MP22, MP31, MP32, MusaArch(4, 0)]
 
     def test_fp8_comes_from_the_table(self, monkeypatch):
+        mp40 = MusaArch(4, 0)
         assert MP31.fp8 is True
-        assert MP22.fp8 is False
-        assert MP32.fp8 is False
-        monkeypatch.setitem(arch._ROWS, (3, 2), arch._Row(fp8=True))
         assert MP32.fp8 is True
+        assert MP22.fp8 is False
+        assert mp40.fp8 is False
+        monkeypatch.setitem(arch._ROWS, (4, 0), arch._Row(fp8=True))
+        assert mp40.fp8 is True
+        monkeypatch.setitem(arch._ROWS, (3, 2), arch._Row(fp8=False, fp4=True))
+        assert MP32.fp8 is False
 
     def test_fp4_comes_from_the_table(self, monkeypatch):
+        mp40 = MusaArch(4, 0)
         assert MP31.fp4 is False
-        assert MP22.fp4 is False
-        assert MP32.fp4 is False
-        monkeypatch.setitem(arch._ROWS, (3, 2), arch._Row(fp4=True))
         assert MP32.fp4 is True
-        assert MP32.fp8 is False
+        assert MP22.fp4 is False
+        assert mp40.fp4 is False
+        monkeypatch.setitem(arch._ROWS, (4, 0), arch._Row(fp4=True))
+        assert mp40.fp4 is True
+        assert mp40.fp8 is False
         monkeypatch.setitem(arch._ROWS, (3, 1), arch._Row(fp8=True, fp4=True))
         assert MP31.fp4 is True
 
     def test_archs_follow_the_rows(self):
-        assert arch.ARCHS == (MP31,)
+        assert arch.ARCHS == (MP31, MP32)
         assert arch.ARCHS == tuple(MusaArch(*capability) for capability in sorted(arch._ROWS))
 
 
@@ -339,7 +345,7 @@ class TestRenderers:
 
     def test_torch_arch_list(self):
         assert arch.torch_arch_list([MP32, MP31, MP32]) == "31;32"
-        assert arch.torch_arch_list(arch.ARCHS) == "31"
+        assert arch.torch_arch_list(arch.ARCHS) == "31;32"
 
     def test_cache_tag_without_musa_toolkit(self, monkeypatch):
         monkeypatch.setattr(torch.version, "musa", None, raising=False)

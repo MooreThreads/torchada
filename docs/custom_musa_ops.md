@@ -150,6 +150,7 @@ device arch can be read:
 | MTT S80 | 2.1 | mp_21 |
 | MTT S4000 | 2.2 | mp_22 |
 | MTT S5000 | 3.1 | mp_31 |
+| MTT S6000 | 3.2 | mp_32 |
 
 Override with one arch: `export MTGPU_TARGET=mp_22`. A malformed value fails the build
 with a warning; `import torchada` still succeeds. torchada's own ops build for any arch

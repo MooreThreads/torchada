@@ -492,10 +492,11 @@ archs[0].fp8                      # True: read from the table row
 ```
 
 `musa_arch.ARCHS` is the table: the archs torchada's consumers build for and validate
-against. It has one row, `mp_31` (MTT S5000), with FP8 conversion and FP8 MMA and
-without FP4 conversion or FP4 MMA. A `MusaArch` is identified by its compute capability
-alone, so `MusaArch(3, 1) in ARCHS`; an arch without a row is still a valid compile
-target, with every feature `False`.
+against. It lists `mp_31` (MTT S5000, with FP8 conversion and FP8 MMA and without FP4
+conversion or FP4 MMA) and `mp_32` (MTT S6000, with both FP8 and FP4 conversion and
+MMA). A `MusaArch` is identified by its compute capability alone, so
+`MusaArch(3, 1) in ARCHS` and `MusaArch(3, 2) in ARCHS`; an arch without a row is still
+a valid compile target, with every feature `False`.
 
 `target_archs(env, *, default="mp_31", check_device=False)` returns the archs,
 de-duplicated and sorted:
@@ -650,7 +651,7 @@ def is_musa():
 ## Performance
 
 torchada uses aggressive caching to minimize runtime overhead. The numbers below are
-the checked-in `benchmarks/benchmark_history.json` measurement for torchada 0.1.122
+the checked-in `benchmarks/benchmark_history.json` measurement for torchada 0.1.123
 (2026-10-09, MTT S5000, PyTorch and torch_musa `2.11.0.post2+musa5.2.0`), as median
 per-call overhead:
 
@@ -788,7 +789,7 @@ nvJPEG, libtorch-stable, FlashInfer, cutlass, thrust, ...).
 
 ```
 # pyproject.toml or requirements.txt
-torchada>=0.1.122
+torchada>=0.1.123
 ```
 
 ### Step 2: Conditional Import

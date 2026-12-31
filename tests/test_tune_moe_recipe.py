@@ -21,6 +21,7 @@ from torchada.triton.autotune.fused_moe.utils import (
     merge_configs,
     sort_config,
 )
+from torchada.triton.runtime.fused_moe import config as moe_config
 from torchada.triton.runtime.fused_moe.config import get_config_dtype_str
 
 REPO = Path(__file__).parents[1]
@@ -124,11 +125,10 @@ def test_shape_entry_rejects_dtype_auto():
         tune_moe._entry_from_shape(raw, _args(), None)
 
 
-def test_checked_in_recipe_targets_the_shipped_table():
+def test_checked_in_recipe_targets_the_shipped_table(monkeypatch):
+    monkeypatch.setattr(moe_config, "get_device_name", lambda *args, **kwargs: "MTT S5000")
     recipe = json.loads(RECIPE_PATH.read_text())
-    entry = tune_moe._entry_from_shape(
-        recipe[0], _args(), tune_moe._recipe_batch_sizes(recipe[0])
-    )
+    entry = tune_moe._entry_from_shape(recipe[0], _args(), tune_moe._recipe_batch_sizes(recipe[0]))
 
     # The recipe has to resolve to the file the row was shipped in...
     assert _filename_for(entry) == SHIPPED_TABLE.name
@@ -171,6 +171,7 @@ def test_pinned_rows_reject_incomplete_configs():
 def test_materialize_reproduces_the_shipped_row(tmp_path, monkeypatch):
     """The shipped row is a function of the recipe: materialize the table and compare it."""
 
+    monkeypatch.setattr(moe_config, "get_device_name", lambda *args, **kwargs: "MTT S5000")
     recipe = json.loads(RECIPE_PATH.read_text())
     entry = tune_moe._entry_from_shape(recipe[0], _args(), tune_moe._recipe_batch_sizes(recipe[0]))
     assert entry.pinned_rows
@@ -290,6 +291,4 @@ def test_dead_worker_aborts_instead_of_hanging(monkeypatch):
     monkeypatch.setattr(tune_moe, "get_configs_compute_bound", lambda: [dict(TINY_M_ROW)])
 
     with pytest.raises(RuntimeError, match="all workers died"):
-        tune_moe.run_tuning(
-            [entry], [16], argparse.Namespace(seed=0, merge_configs=False)
-        )
+        tune_moe.run_tuning([entry], [16], argparse.Namespace(seed=0, merge_configs=False))
