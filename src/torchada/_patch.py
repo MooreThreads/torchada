@@ -2494,6 +2494,10 @@ def _patch_torch_c_exports():
     # These are commonly imported by downstream code
     _MUSAC_EXPORTS = [
         "_storage_Use_Count",
+        # PyTorch's MUSA build exposes host allocator cleanup through
+        # torch_musa._MUSAC. Keep the legacy CUDA-authored name available to
+        # downstream projects such as MagiCompiler.
+        "_host_emptyCache",
         # Add more as needed
     ]
 
