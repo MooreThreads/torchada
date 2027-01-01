@@ -1842,6 +1842,71 @@ class TestIsCompiledAndBackends:
             # Should return True since MUSA is available
             assert torch.backends.cuda.is_built() is True
 
+    def test_sdp_backend_functions_forward_only_when_musa_api_exists(self, monkeypatch):
+        """Forward each SDPA toggle only when torch.backends.musa exposes it."""
+        import torch
+
+        from torchada import _patch
+
+        state = {}
+        cuda_backend = torch.backends.cuda
+        musa_backend = types.SimpleNamespace()
+
+        def make_cuda_function(name):
+            def cuda_function(*args, **kwargs):
+                return ("cuda", name, args, kwargs)
+
+            return cuda_function
+
+        def enable_flash_sdp(enabled):
+            state["flash"] = enabled
+
+        def flash_sdp_enabled():
+            return state.get("flash", True)
+
+        monkeypatch.setattr(
+            cuda_backend,
+            "enable_flash_sdp",
+            make_cuda_function("enable_flash_sdp"),
+        )
+        monkeypatch.setattr(
+            cuda_backend,
+            "flash_sdp_enabled",
+            make_cuda_function("flash_sdp_enabled"),
+        )
+        for name in _patch._SDP_BACKEND_FUNCTIONS:
+            if name not in ("enable_flash_sdp", "flash_sdp_enabled"):
+                monkeypatch.setattr(cuda_backend, name, make_cuda_function(name))
+
+        musa_backend.enable_flash_sdp = enable_flash_sdp
+        musa_backend.flash_sdp_enabled = flash_sdp_enabled
+        monkeypatch.setattr(torch.backends, "musa", musa_backend, raising=False)
+        monkeypatch.setattr(_patch, "is_musa_platform", lambda: True)
+
+        _patch._patch_sdp_backend_functions()
+
+        cuda_backend.enable_flash_sdp(False)
+        assert state["flash"] is False
+        assert cuda_backend.flash_sdp_enabled() is False
+        assert cuda_backend.enable_cudnn_sdp()[0] == "cuda"
+        assert cuda_backend.enable_flash_sdp._torchada_musa_sdp_wrapper is True
+
+    def test_sdp_backend_functions_are_noop_without_musa_backend(self, monkeypatch):
+        """Do not alter CUDA SDPA flags when the MUSA namespace is absent."""
+        import torch
+
+        from torchada import _patch
+
+        cuda_backend = torch.backends.cuda
+        sentinel = lambda enabled: enabled  # noqa: E731
+        monkeypatch.setattr(cuda_backend, "enable_flash_sdp", sentinel)
+        monkeypatch.delattr(torch.backends, "musa", raising=False)
+        monkeypatch.setattr(_patch, "is_musa_platform", lambda: True)
+
+        _patch._patch_sdp_backend_functions()
+
+        assert cuda_backend.enable_flash_sdp is sentinel
+
     def test_torch_backends_cuda_matmul_allow_tf32(self):
         """Test torch.backends.cuda.matmul.allow_tf32 is accessible."""
         import torch

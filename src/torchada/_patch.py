@@ -2586,6 +2586,8 @@ def _patch_backends_cuda():
 
     torch.backends.cuda.is_built = patched_is_built
 
+    _patch_sdp_backend_functions()
+
     if not (
         is_musa_platform()
         and hasattr(torch.backends, "musa")
@@ -2624,6 +2626,54 @@ def _patch_backends_cuda():
 
     matmul_class.__getattr__ = patched_getattr
     matmul_class.__setattr__ = patched_setattr
+
+
+_SDP_BACKEND_FUNCTIONS = (
+    "enable_cudnn_sdp",
+    "cudnn_sdp_enabled",
+    "enable_flash_sdp",
+    "flash_sdp_enabled",
+    "enable_mem_efficient_sdp",
+    "mem_efficient_sdp_enabled",
+    "enable_math_sdp",
+    "math_sdp_enabled",
+)
+
+
+def _patch_sdp_backend_functions():
+    """Forward CUDA SDPA toggles to a matching MUSA backend when available.
+
+    ``torch.backends.cuda`` exposes the SDPA feature flags even in builds where
+    the MUSA backend has no corresponding Python API.  Calling those CUDA
+    functions can then mutate a CUDA-only implementation or fail while a
+    MUSA-only model is selecting its attention backend.  Keep the CUDA
+    implementation untouched unless ``torch.backends.musa`` explicitly
+    provides the same callable.  This also keeps the shim compatible with
+    torch_musa releases that expose only a subset of the SDPA controls.
+    """
+    if not is_musa_platform():
+        return
+
+    backends = getattr(torch, "backends", None)
+    cuda_backend = getattr(backends, "cuda", None)
+    musa_backend = getattr(backends, "musa", None)
+    if cuda_backend is None or musa_backend is None:
+        return
+
+    for name in _SDP_BACKEND_FUNCTIONS:
+        cuda_fn = getattr(cuda_backend, name, None)
+        musa_fn = getattr(musa_backend, name, None)
+        if not callable(cuda_fn) or not callable(musa_fn):
+            continue
+        if getattr(cuda_fn, "_torchada_musa_sdp_wrapper", False):
+            continue
+
+        @functools.wraps(cuda_fn)
+        def sdp_wrapper(*args, _musa_fn=musa_fn, **kwargs):
+            return _musa_fn(*args, **kwargs)
+
+        sdp_wrapper._torchada_musa_sdp_wrapper = True
+        setattr(cuda_backend, name, sdp_wrapper)
 
 
 @patch_function
