@@ -831,6 +831,18 @@ class TestCDLLWrapper:
 
     MUSA_LIB_PATH = "/usr/local/musa/lib"
 
+    @pytest.mark.musa
+    def test_libcudart_name_loads_musart_and_translates(self):
+        import ctypes
+
+        import torchada  # noqa: F401 - Apply patches
+        from torchada._patch import _CDLLWrapper
+
+        lib = ctypes.CDLL("libcudart.so")
+        assert isinstance(lib, _CDLLWrapper)
+        assert "musart" in str(lib._cdll._name).lower()
+        assert lib.cudaHostRegister is not None
+
     def test_cdll_wrapper_class_exists(self):
         """Test that _CDLLWrapper class is available."""
         from torchada._patch import _CDLLWrapper
