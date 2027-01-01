@@ -1932,6 +1932,16 @@ class TestIsCompiledAndBackends:
             assert use_count is not None
             assert callable(use_count)
 
+    def test_torch_c_host_empty_cache(self):
+        """Expose torch_musa host-cache cleanup under the CUDA-authored name."""
+        import torchada
+
+        if torchada.is_musa_platform():
+            from torch._C import _host_emptyCache as host_empty_cache
+            from torch_musa import _MUSAC
+
+            assert host_empty_cache is _MUSAC._host_emptyCache
+
 
 class TestProfilerActivity:
     """Test torch.profiler.ProfilerActivity.CUDA patching."""
