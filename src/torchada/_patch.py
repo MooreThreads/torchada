@@ -3399,11 +3399,29 @@ def _patch_ctypes_cdll():
         """Patched CDLL that wraps MUSA libraries with function name translation."""
 
         def __new__(cls, name, *args, **kwargs):
-            # Create the original CDLL instance
-            cdll_instance = _original_ctypes_CDLL(name, *args, **kwargs)
+            name_str = str(name) if name else ""
+            # CUDA-authored code commonly asks ctypes for libcudart.so. MUSA
+            # ships libmusart.so, so resolve that name before loading and then
+            # expose the CUDA symbol spellings through the normal wrapper.
+            is_cuda_runtime = any(
+                pattern in name_str.lower() for pattern in ("libcudart", "cudart.so")
+            )
+            if is_cuda_runtime:
+                last_error = None
+                for musa_name in ("libmusart.so", "/usr/local/musa/lib/libmusart.so"):
+                    try:
+                        cdll_instance = _original_ctypes_CDLL(musa_name, *args, **kwargs)
+                        name_str = musa_name
+                        break
+                    except OSError as exc:
+                        last_error = exc
+                else:
+                    assert last_error is not None
+                    raise last_error
+            else:
+                cdll_instance = _original_ctypes_CDLL(name, *args, **kwargs)
 
             # Check if this is a MUSA library that needs wrapping
-            name_str = str(name) if name else ""
             if any(
                 pattern in name_str.lower()
                 for pattern in (
