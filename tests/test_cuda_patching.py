@@ -480,6 +480,18 @@ class TestDistributedBackend:
             # Check new_group is wrapped
             assert hasattr(dist.new_group, "__wrapped__")
 
+    def test_composite_backend_translation(self):
+        from torchada._patch import _translate_process_group_backend
+
+        assert _translate_process_group_backend(None) is None
+        assert _translate_process_group_backend("gloo") == "gloo"
+        import torchada
+
+        if torchada.is_musa_platform():
+            assert _translate_process_group_backend("nccl") == "mccl"
+            assert _translate_process_group_backend("cuda:nccl") == "musa:mccl"
+            assert _translate_process_group_backend("cpu:gloo,cuda:nccl") == "cpu:gloo,musa:mccl"
+
     def test_has_param_with_mock_functions(self):
         """Test _has_param with mocked functions simulating different torch versions."""
         from torchada._patch import _has_param

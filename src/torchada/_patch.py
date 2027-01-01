@@ -742,6 +742,26 @@ def _translate_device(device: Any) -> Any:
     return device
 
 
+def _translate_process_group_backend(backend: Optional[str]) -> Optional[str]:
+    """Translate NCCL backend specifications, including composite backends."""
+    if not is_musa_platform() or not isinstance(backend, str):
+        return backend
+    if backend.strip().lower() == "nccl":
+        return "mccl"
+
+    translated = []
+    changed = False
+    for component in backend.split(","):
+        device, separator, name = component.partition(":")
+        if separator and name.strip().lower() == "nccl":
+            device = "musa" if device.strip().lower() == "cuda" else device.strip()
+            translated.append(f"{device}:mccl")
+            changed = True
+        else:
+            translated.append(component)
+    return ",".join(translated) if changed else backend
+
+
 def _wrap_to_method(original_to: Callable) -> Callable:
     """Wrap tensor.to() to translate device strings."""
 
@@ -2058,10 +2078,7 @@ def _patch_distributed_backend():
         pg_options=None,
         device_id=None,
     ):
-        # Translate 'nccl' to 'mccl' on MUSA platform
-        if is_musa_platform() and backend is not None:
-            if backend.lower() == "nccl":
-                backend = "mccl"
+        backend = _translate_process_group_backend(backend)
 
         # Translate device_id if it's a cuda device
         if device_id is not None:
@@ -2101,10 +2118,7 @@ def _patch_distributed_backend():
         group_desc=None,
         device_id=None,
     ):
-        # Translate 'nccl' to 'mccl' on MUSA platform
-        if is_musa_platform() and backend is not None:
-            if isinstance(backend, str) and backend.lower() == "nccl":
-                backend = "mccl"
+        backend = _translate_process_group_backend(backend)
 
         # Build kwargs for the original function
         kwargs = {
