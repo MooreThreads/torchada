@@ -2217,22 +2217,38 @@ def _patch_event_cuda_event():
     _install_event_cuda_event(MUSAEvent)
 
 
+_MUSART_SONAMES = tuple(
+    dict.fromkeys(
+        (
+            "libmusart.so.2",
+            "libmusart.so",
+            "libmusart.so.1",
+            *(
+                (
+                    os.path.join(os.environ["MUSA_HOME"], "lib", "libmusart.so"),
+                    os.path.join(os.environ["MUSA_HOME"], "lib64", "libmusart.so"),
+                )
+                if os.environ.get("MUSA_HOME")
+                else ()
+            ),
+            "/usr/local/musa/lib/libmusart.so",
+            "/usr/local/musa/lib64/libmusart.so",
+            "/opt/musa/lib/libmusart.so",
+            "/opt/musa/lib64/libmusart.so",
+        )
+    )
+)
+
+
 def _load_musart_device_sync():
     """Bind ``musaDeviceSynchronize`` from the loaded MUSA runtime via ``ctypes.CDLL``."""
     import ctypes
 
     cdll_cls = _original_ctypes_CDLL or ctypes.CDLL
-    sonames = (
-        "libmusart.so.2",
-        "libmusart.so",
-        "libmusart.so.1",
-        "/usr/local/musa/lib/libmusart.so",
-        "/usr/local/musa/lib64/libmusart.so",
-    )
     rtld_noload = getattr(os, "RTLD_NOLOAD", 0)
     modes = (os.RTLD_NOW | rtld_noload, os.RTLD_NOW) if rtld_noload else (os.RTLD_NOW,)
     for mode in modes:
-        for soname in sonames:
+        for soname in _MUSART_SONAMES:
             try:
                 lib = cdll_cls(soname, mode=mode)
                 fn = lib.musaDeviceSynchronize
@@ -3408,7 +3424,7 @@ def _patch_ctypes_cdll():
             )
             if is_cuda_runtime:
                 last_error = None
-                for musa_name in ("libmusart.so", "/usr/local/musa/lib/libmusart.so"):
+                for musa_name in _MUSART_SONAMES:
                     try:
                         cdll_instance = _original_ctypes_CDLL(musa_name, *args, **kwargs)
                         name_str = musa_name

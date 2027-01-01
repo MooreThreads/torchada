@@ -836,8 +836,11 @@ class TestCDLLWrapper:
         import ctypes
 
         import torchada  # noqa: F401 - Apply patches
+        from torchada._patch import _CDLLWrapper
 
         lib = ctypes.CDLL("libcudart.so")
+        assert isinstance(lib, _CDLLWrapper)
+        assert "musart" in str(lib._cdll._name).lower()
         assert lib.cudaHostRegister is not None
 
     def test_cdll_wrapper_class_exists(self):
